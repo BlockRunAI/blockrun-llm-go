@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -287,5 +288,79 @@ func TestChatCompletionStreamCollectContent(t *testing.T) {
 	expected := "The quick brown fox"
 	if fullContent != expected {
 		t.Errorf("Expected collected content '%s', got '%s'", expected, fullContent)
+	}
+}
+
+func TestChatCompletionStreamLargeChunk(t *testing.T) {
+	const size = 100 * 1024
+	content := strings.Repeat("x", size)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"%s\"}}]}\n\n", content)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client, err := NewLLMClient(testPrivateKey, WithAPIURL(server.URL))
+	if err != nil {
+		t.Fatalf("Failed to create client: %v", err)
+	}
+	stream, err := client.ChatCompletionStream(context.Background(), "gpt-4o", []ChatMessage{{Role: "user", Content: "test"}}, nil)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	chunk, err := stream.Next()
+	if err != nil {
+		t.Fatalf("Failed to read large chunk: %v", err)
+	}
+	if chunk == nil || len(chunk.Choices) != 1 {
+		t.Fatalf("Expected one choice in large chunk, got %+v", chunk)
+	}
+	got := chunk.Choices[0].Delta.Content
+	if len(got) != size {
+		t.Fatalf("Expected %d bytes of content, got %d", size, len(got))
+	}
+	if got != content {
+		t.Error("Large chunk content was corrupted")
+	}
+	if end, err := stream.Next(); err != nil || end != nil {
+		t.Fatalf("Expected stream end after large chunk, got chunk=%+v err=%v", end, err)
+	}
+}
+
+func TestChatCompletionStreamDataWithoutSpace(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, "data:{\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n")
+		fmt.Fprint(w, "data:[DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client, err := NewLLMClient(testPrivateKey, WithAPIURL(server.URL))
+	if err != nil {
+		t.Fatalf("Failed to create client: %v", err)
+	}
+	stream, err := client.ChatCompletionStream(context.Background(), "gpt-4o", []ChatMessage{{Role: "user", Content: "test"}}, nil)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	defer stream.Close()
+
+	chunk, err := stream.Next()
+	if err != nil {
+		t.Fatalf("Failed to read chunk: %v", err)
+	}
+	if chunk == nil || chunk.ID != "1" {
+		t.Fatalf("Expected chunk with ID 1, got %+v", chunk)
+	}
+	if len(chunk.Choices) != 1 || chunk.Choices[0].Delta.Content != "Hi" {
+		t.Fatalf("Expected content Hi, got %+v", chunk.Choices)
+	}
+	if end, err := stream.Next(); err != nil || end != nil {
+		t.Fatalf("Expected stream end at data:[DONE], got chunk=%+v err=%v", end, err)
 	}
 }
