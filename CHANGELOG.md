@@ -4,6 +4,8 @@ All notable changes to blockrun-llm-go will be documented in this file.
 
 ## Unreleased
 
+## 0.25.0
+
 Reported in an outside threat model (source review). Every term below comes
 from a 402, which whoever answers the request writes; each is now checked
 before anything is signed, so a refusal means no payment left the machine.
