@@ -52,9 +52,11 @@ func WithSurfTimeout(timeout time.Duration) SurfClientOption {
 }
 
 // WithSurfHTTPClient sets a custom HTTP client for the surf client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithSurfHTTPClient(client *http.Client) SurfClientOption {
 	return func(c *SurfClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 

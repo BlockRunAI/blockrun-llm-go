@@ -118,7 +118,7 @@ func newAPIKeyBaseClient(apiKey string, timeout time.Duration) *baseClient {
 	return &baseClient{
 		apiKey:     apiKey,
 		apiURL:     apiURL,
-		httpClient: &http.Client{Timeout: timeout},
+		httpClient: newHTTPClient(timeout),
 		costLog:    NewCostLog(),
 	}
 }

@@ -62,9 +62,11 @@ func WithRealFaceTimeout(timeout time.Duration) RealFaceClientOption {
 }
 
 // WithRealFaceHTTPClient sets a custom HTTP client for the realface client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithRealFaceHTTPClient(client *http.Client) RealFaceClientOption {
 	return func(c *RealFaceClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 

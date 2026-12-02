@@ -71,9 +71,19 @@ func WithTimeout(timeout time.Duration) ClientOption {
 }
 
 // WithHTTPClient sets a custom HTTP client.
+//
+// The client keeps its own copy, so later changes to the one passed in do not
+// reach it (WithTimeout changes the copy, not yours); the Transport and Jar are
+// shared. The copy's CheckRedirect is the SDK's redirect rule composed in
+// front of yours: a request carrying a payment credential (PAYMENT-SIGNATURE or
+// the API key) is followed only on its own origin and never by a 301, 302 or
+// 303 on a POST, and such a redirect fails with *RedirectRefusedError before
+// your CheckRedirect runs. Every redirect the rule allows then goes to your
+// CheckRedirect, or to net/http's limit of 10 if you set none. Your
+// CheckRedirect can refuse more; it cannot loosen the rule.
 func WithHTTPClient(client *http.Client) ClientOption {
 	return func(c *LLMClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 

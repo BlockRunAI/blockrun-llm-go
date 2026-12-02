@@ -49,9 +49,11 @@ func WithPortraitTimeout(timeout time.Duration) PortraitClientOption {
 }
 
 // WithPortraitHTTPClient sets a custom HTTP client for the portrait client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithPortraitHTTPClient(client *http.Client) PortraitClientOption {
 	return func(c *PortraitClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 

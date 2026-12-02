@@ -74,9 +74,11 @@ func WithSpeechTimeout(timeout time.Duration) SpeechClientOption {
 }
 
 // WithSpeechHTTPClient sets a custom HTTP client for the speech client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithSpeechHTTPClient(client *http.Client) SpeechClientOption {
 	return func(c *SpeechClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 
