@@ -67,9 +67,11 @@ func WithVoiceTimeout(timeout time.Duration) VoiceClientOption {
 }
 
 // WithVoiceHTTPClient sets a custom HTTP client for the voice client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithVoiceHTTPClient(client *http.Client) VoiceClientOption {
 	return func(c *VoiceClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 

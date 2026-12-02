@@ -149,9 +149,11 @@ func WithRPCTimeout(timeout time.Duration) RPCClientOption {
 }
 
 // WithRPCHTTPClient sets a custom HTTP client for the RPC client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithRPCHTTPClient(client *http.Client) RPCClientOption {
 	return func(c *RPCClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 

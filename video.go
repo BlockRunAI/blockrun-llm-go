@@ -90,9 +90,11 @@ func WithVideoTimeout(timeout time.Duration) VideoClientOption {
 }
 
 // WithVideoHTTPClient sets a custom HTTP client for the video client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithVideoHTTPClient(client *http.Client) VideoClientOption {
 	return func(c *VideoClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 

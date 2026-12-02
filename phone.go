@@ -48,9 +48,11 @@ func WithPhoneTimeout(timeout time.Duration) PhoneClientOption {
 }
 
 // WithPhoneHTTPClient sets a custom HTTP client for the phone client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithPhoneHTTPClient(client *http.Client) PhoneClientOption {
 	return func(c *PhoneClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 

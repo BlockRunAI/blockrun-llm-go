@@ -169,7 +169,7 @@ func newBaseClient(privateKey, apiURL string, timeout time.Duration) (*baseClien
 		privateKey: ecdsaKey,
 		address:    address,
 		apiURL:     apiURL,
-		httpClient: &http.Client{Timeout: timeout},
+		httpClient: newHTTPClient(timeout),
 		costLog:    NewCostLog(),
 	}
 
@@ -232,7 +232,7 @@ func newSolanaBaseClient(solanaKey, apiURL, rpcURL string, timeout time.Duration
 	return &baseClient{
 		address:      address,
 		apiURL:       strings.TrimSuffix(apiURL, "/"),
-		httpClient:   &http.Client{Timeout: timeout},
+		httpClient:   newHTTPClient(timeout),
 		costLog:      NewCostLog(),
 		chain:        chainSolana,
 		solanaKey:    key,

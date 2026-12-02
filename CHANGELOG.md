@@ -4,6 +4,41 @@ All notable changes to blockrun-llm-go will be documented in this file.
 
 ## Unreleased
 
+Reported in an outside threat model (source review).
+
+### Fixed: redirects of paid requests
+
+- **A payment credential is no longer followed off its origin.** The SDK set no
+  `CheckRedirect`, so Go followed up to 10 redirects and stripped only
+  `Authorization`, `WWW-Authenticate` and `Cookie`, and only when the hostname
+  changed. `PAYMENT-SIGNATURE` (a live EIP-3009 authorization or a signed
+  Solana transaction) went to whatever host the `Location` named, and a 307 or
+  308 re-sent the body with it; the API key went to another port, or from https
+  to http, on the same host. A request carrying `PAYMENT-SIGNATURE`,
+  `X-PAYMENT` or `Authorization` is now followed only on its own origin
+  (scheme, host and port). A redirect anywhere else fails with
+  `*RedirectRefusedError` (match it with `errors.As`) before anything is sent
+  there.
+- **A paid POST is not turned into a GET.** Go answers a 301, 302 or 303 to a
+  POST with a bodiless GET that still carries the payment header. That is now
+  refused with `*RedirectRefusedError` too, on any origin. A same-origin 307 or
+  308, which the gateway sends for a trailing slash, is still followed with its
+  body and header.
+- **Your own `http.Client` is protected the same way.** `WithHTTPClient` and
+  every per-client twin (`WithImageHTTPClient`, `WithVideoHTTPClient`, …) now
+  keep a copy of the client, so the one passed in is never modified, with the
+  SDK's rule composed in front of its `CheckRedirect`. The rule runs first and
+  cannot be loosened; every redirect it allows goes to your `CheckRedirect`, or
+  to net/http's limit of 10 if you set none. Because the SDK holds a copy,
+  changing the client you passed after constructing the SDK client no longer
+  affects it. `WithHTTPClient(nil)` now keeps the default client instead of
+  storing a nil that panicked on the first request.
+
+- The poll-ownership proof headers (`x-poll-wallet`, `x-poll-timestamp`,
+  `x-poll-signature`) get the same redirect rule: a proof is valid for minutes
+  and collects the wallet's media job. A refused redirect on a paid video poll
+  now keeps its `*RedirectRefusedError` type for `errors.As`.
+
 ## 0.25.0
 
 Reported in an outside threat model (source review). Every term below comes

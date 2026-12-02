@@ -76,9 +76,11 @@ func WithImageTimeout(timeout time.Duration) ImageClientOption {
 }
 
 // WithImageHTTPClient sets a custom HTTP client for the image client.
+// The client keeps a guarded copy; see WithHTTPClient for how redirects of
+// paid requests are handled.
 func WithImageHTTPClient(client *http.Client) ImageClientOption {
 	return func(c *ImageClient) {
-		c.httpClient = client
+		c.setHTTPClient(client)
 	}
 }
 
