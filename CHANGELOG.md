@@ -4,6 +4,8 @@ All notable changes to blockrun-llm-go will be documented in this file.
 
 ## Unreleased
 
+## 0.25.1
+
 Reported in an outside threat model (source review).
 
 ### Fixed: redirects of paid requests
