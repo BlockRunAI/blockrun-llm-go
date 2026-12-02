@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -770,6 +771,12 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 			// Only the answer may be lost. The next poll reads the settlement record.
 			refusalsLeft--
 			if refusalsLeft <= 0 {
+				// A refused redirect keeps its type so callers can match it
+				// with errors.As, as RedirectRefusedError documents.
+				var refused *RedirectRefusedError
+				if errors.As(err, &refused) {
+					return nil, fmt.Errorf("paid video poll refused a redirect: %w. %s", err, resumeNote())
+				}
 				return nil, &PaymentError{Message: fmt.Sprintf("Paid video poll failed in transit: %v. %s", err, resumeNote())}
 			}
 			continue

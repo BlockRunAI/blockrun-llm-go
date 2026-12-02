@@ -11,7 +11,13 @@ import (
 // authorization or a signed Solana transaction, and Authorization holds the
 // account rail's API key. Header names are canonicalized by net/http, so these
 // match however the request site spelled them.
-var credentialHeaders = []string{"Payment-Signature", "X-Payment", "Authorization"}
+//
+// The poll-ownership proof headers (x-poll-*) are included too: a proof is
+// valid for minutes and lets whoever holds it collect the wallet's media job.
+var credentialHeaders = []string{
+	"Payment-Signature", "X-Payment", "Authorization",
+	"X-Poll-Wallet", "X-Poll-Timestamp", "X-Poll-Signature",
+}
 
 // maxRedirects matches net/http's default policy, which a custom CheckRedirect
 // replaces and therefore has to restate.

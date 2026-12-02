@@ -34,6 +34,11 @@ Reported in an outside threat model (source review).
   affects it. `WithHTTPClient(nil)` now keeps the default client instead of
   storing a nil that panicked on the first request.
 
+- The poll-ownership proof headers (`x-poll-wallet`, `x-poll-timestamp`,
+  `x-poll-signature`) get the same redirect rule: a proof is valid for minutes
+  and collects the wallet's media job. A refused redirect on a paid video poll
+  now keeps its `*RedirectRefusedError` type for `errors.As`.
+
 ## 0.25.0
 
 Reported in an outside threat model (source review). Every term below comes

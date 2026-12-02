@@ -163,3 +163,23 @@ func TestSetHTTPClientNilKeepsTheGuardedDefault(t *testing.T) {
 		t.Fatal("WithHTTPClient(nil) left no guarded client")
 	}
 }
+
+// A poll-ownership proof is valid for minutes and collects the wallet's media
+// job, so a proof-only poll must not follow a redirect off the origin either.
+func TestPollProofHeadersAreTreatedAsCredentials(t *testing.T) {
+	proof := http.Header{
+		"X-Poll-Wallet":    {"wallet"},
+		"X-Poll-Timestamp": {"1700000000"},
+		"X-Poll-Signature": {"sig"},
+	}
+	req, via := redirectStep(t, http.MethodGet, "https://sol.blockrun.ai/api/v1/videos/generations/j", "https://other.example/j", http.StatusFound, proof)
+	err := checkCredentialedRedirect(req, via)
+	var refused *RedirectRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("proof-only poll followed a cross-origin redirect: err=%v", err)
+	}
+	req, via = redirectStep(t, http.MethodGet, "https://sol.blockrun.ai/api/v1/videos/generations/j", "https://sol.blockrun.ai/api/v1/videos/generations/j/", http.StatusPermanentRedirect, proof)
+	if err := checkCredentialedRedirect(req, via); err != nil {
+		t.Fatalf("same-origin redirect of a proof poll was refused: %v", err)
+	}
+}
