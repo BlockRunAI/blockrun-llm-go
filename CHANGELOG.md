@@ -2,6 +2,65 @@
 
 All notable changes to blockrun-llm-go will be documented in this file.
 
+## Unreleased
+
+Reported in an outside threat model (source review). Every term below comes
+from a 402, which whoever answers the request writes; each is now checked
+before anything is signed, so a refusal means no payment left the machine.
+
+### Fixed: payment terms
+
+- **A Base authorization is valid for at most an hour.** `validBefore` was
+  `now + maxTimeoutSeconds` straight from the 402, so a 402 could ask for an
+  authorization that stayed settleable for years. A `maxTimeoutSeconds` of 0 or
+  less, or above 3600, is refused. BlockRun's gateways send 300; the image and
+  video clients still raise that to 600.
+- **Base signs only Base mainnet USDC.** The EIP-712 domain was always Base
+  USDC, but a 402 naming another network or token was signed anyway. A network
+  other than `eip155:8453` (or `base`) and an asset other than
+  `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` are refused. The SDK supports no
+  other EVM chain.
+- **Breaking: Solana signs only mainnet USDC.** The 402's asset became the
+  `TransferChecked` mint, and any mint but USDC had its decimals read over RPC,
+  so a 402 could choose which token left the wallet. Any mint but
+  `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, and any network but Solana
+  mainnet (`solana`, `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` or the full
+  genesis-hash form), is refused, and the RPC mint lookup is gone. This changes
+  the exported `CreateSolanaPaymentPayload`: a caller that used it for another
+  SPL token or for devnet now gets an error, so the release carrying this must
+  bump at least the minor version.
+- **A Solana video's completion payment must match the submit.** The poll's 402
+  was checked for asset and network only; `payTo` and `amount` must now equal
+  the submit's too. A completion 402 that differs, for example because a price
+  change was deployed while the clip rendered, is now refused: nothing is
+  charged, and the clip is not delivered.
+
+### Fixed: Solana media polls
+
+- **Pay-per-poll is bounded.** When the gateway refuses the poll-ownership
+  proof, image and music fall back to signing a payment on every poll, and video
+  did the same when a paid poll answered 202. Each is a full, independently
+  settleable transfer, so a 300s job could draw about 100 of them. At most 4
+  payments are signed per job, whatever they are answered with, and they are
+  spread across the job's budget (at least budget/4 apart) so a slow honest job
+  is not abandoned in its first seconds. Between them the free proof is tried
+  again, and once it is accepted no further payment is signed. A job that still
+  does not finish fails with its poll URL, job id and the exact proof headers to
+  resume it by hand: the SDK has no resume call.
+- **Proofs are dated on the gateway's clock.** The gateway refuses a proof whose
+  timestamp is more than 300s off its own clock. The SDK now reads the gateway's
+  clock from the `Date` header of the paid submit and of every poll, and corrects
+  for a skew of 60s or more, so a machine with a wrong clock no longer drops
+  onto pay-per-poll.
+
+### Added
+
+- **`WithMaxCostPerCall(usd)`** and a twin per client (`WithImageMaxCostPerCall`,
+  `WithVideoMaxCostPerCall`, `WithMusicMaxCostPerCall`, …): a 402 asking for more
+  than the cap is refused with `*MaxCostExceededError` before anything is signed,
+  on Base and Solana. Off by default. The API-key rail signs nothing, so it does
+  not apply there.
+
 ## 0.24.1
 
 Docs only. `GenerateAudio`: the gateway now turns synced audio on by default for

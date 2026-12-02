@@ -23,7 +23,57 @@ const (
 
 	// USDCBase is the USDC contract address on Base
 	USDCBase = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+
+	// baseNetworkCAIP2 is Base mainnet's CAIP-2 id; "base" is its x402 v1 name.
+	baseNetworkCAIP2 = "eip155:8453"
+
+	// maxAuthorizationSeconds caps how long a signed EIP-3009 authorization
+	// stays valid. validBefore is now + maxTimeoutSeconds, and that number comes
+	// from the 402, so without a cap a gateway (or anything answering as one)
+	// could ask for an authorization that stays settleable for years. BlockRun's
+	// gateways send 300, and the image and video clients raise that to 600.
+	maxAuthorizationSeconds = 3600
 )
+
+// checkAuthorizationWindow refuses a 402's maxTimeoutSeconds that is not a
+// positive number of seconds up to maxAuthorizationSeconds.
+func checkAuthorizationWindow(maxTimeoutSeconds int) error {
+	if maxTimeoutSeconds <= 0 || maxTimeoutSeconds > maxAuthorizationSeconds {
+		return &PaymentError{Message: fmt.Sprintf(
+			"refusing to sign: the 402 asks for an authorization valid for %d seconds; this SDK signs windows of 1 to %d seconds",
+			maxTimeoutSeconds, maxAuthorizationSeconds,
+		)}
+	}
+	return nil
+}
+
+// isBaseMainnet reports whether network names Base mainnet: the CAIP-2 id or
+// the x402 v1 name. The EIP-712 domain this SDK signs is fixed to chain 8453.
+func isBaseMainnet(network string) bool {
+	n := strings.TrimSpace(network)
+	return n == baseNetworkCAIP2 || strings.EqualFold(n, chainBase)
+}
+
+// checkBaseTerms refuses a Base payment option that names a network or token
+// other than the one CreatePaymentPayload signs for. The signature is always
+// made over Base mainnet USDC's EIP-712 domain, whatever the 402 says, so a
+// mismatch means the SDK would sign something other than what was asked for.
+// The SDK supports no other EVM chain, so there is no other pair to allow.
+func checkBaseTerms(option *PaymentOption) error {
+	if !isBaseMainnet(option.Network) {
+		return &PaymentError{Message: fmt.Sprintf(
+			"refusing to sign: the 402 asks for payment on network %q, but this SDK signs only Base mainnet USDC (%s)",
+			option.Network, baseNetworkCAIP2,
+		)}
+	}
+	if !strings.EqualFold(strings.TrimSpace(option.Asset), USDCBase) {
+		return &PaymentError{Message: fmt.Sprintf(
+			"refusing to sign: the 402 asks for asset %q, but this SDK signs only Base USDC (%s)",
+			option.Asset, USDCBase,
+		)}
+	}
+	return nil
+}
 
 // createNonce generates a random bytes32 nonce for EIP-3009.
 func createNonce() (string, error) {
@@ -52,6 +102,19 @@ func CreatePaymentPayload(
 	extra map[string]any,
 	extensions map[string]any,
 ) (string, error) {
+	// The domain below is Base mainnet's, so a 402 for any other network is
+	// refused rather than signed as if it were Base. The window is bounded so
+	// a 402 cannot make the authorization settleable indefinitely.
+	if !isBaseMainnet(network) {
+		return "", &PaymentError{Message: fmt.Sprintf(
+			"refusing to sign: network %q is not Base mainnet (%s), the only EVM chain this SDK signs for",
+			network, baseNetworkCAIP2,
+		)}
+	}
+	if err := checkAuthorizationWindow(maxTimeoutSeconds); err != nil {
+		return "", err
+	}
+
 	// Get wallet address from private key
 	walletAddress := crypto.PubkeyToAddress(privateKey.PublicKey)
 
@@ -226,7 +289,9 @@ func ParsePaymentRequired(headerValue string) (*PaymentRequirement, error) {
 //
 // Both the short names BlockRun's gateways use ("base", "solana") and the
 // CAIP-2 spellings ("eip155:8453", "solana:5eykt4Us…") are accepted, along with
-// their testnet variants ("base-sepolia", "solana-devnet").
+// their testnet variants ("base-sepolia", "solana-devnet"). This only picks the
+// option; the signers then refuse anything but mainnet USDC (checkBaseTerms,
+// checkSolanaTerms), so a testnet option is classified here and refused there.
 func networkChain(network string) string {
 	n := strings.ToLower(strings.TrimSpace(network))
 	switch {

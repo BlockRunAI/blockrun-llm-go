@@ -189,7 +189,7 @@ func (c *LLMClient) handleStreamPaymentAndRetry(ctx context.Context, url string,
 	// Create signed payment payload
 	paymentPayload, err := c.createPaymentPayload(paymentOption, resourceURL, paymentReq.Resource.Description, paymentReq.Extensions)
 	if err != nil {
-		return nil, &PaymentError{Message: fmt.Sprintf("Failed to create payment: %v", err)}
+		return nil, paymentSignError(err)
 	}
 
 	// Retry with payment signature

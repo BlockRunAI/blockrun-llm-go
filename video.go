@@ -67,6 +67,9 @@ type VideoClient struct {
 	// pollInterval is the wait between poll attempts. Defaults to
 	// videoPollInterval; overridable (mainly for tests).
 	pollInterval time.Duration
+	// pollBudget is the Solana poll budget. Defaults to videoPollBudget;
+	// overridable (mainly for tests).
+	pollBudget time.Duration
 }
 
 // VideoClientOption is a function that configures a VideoClient.
@@ -91,6 +94,13 @@ func WithVideoHTTPClient(client *http.Client) VideoClientOption {
 	return func(c *VideoClient) {
 		c.httpClient = client
 	}
+}
+
+// WithVideoMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithVideoMaxCostPerCall(usd float64) VideoClientOption {
+	return func(c *VideoClient) { c.setMaxCostPerCall(usd) }
 }
 
 // NewVideoClient creates a new BlockRun Video client.
@@ -456,7 +466,7 @@ func (c *VideoClient) submitVideoAndPoll(ctx context.Context, submitPath string,
 	}
 	paymentPayload, err := c.createPaymentPayload(paymentOption, resourceURL, paymentReq.Resource.Description, paymentReq.Extensions)
 	if err != nil {
-		return nil, &PaymentError{Message: fmt.Sprintf("Failed to create payment: %v", err)}
+		return nil, paymentSignError(err)
 	}
 
 	// Step 3: submit with payment -> 202 { id, poll_url }.
@@ -484,11 +494,12 @@ func (c *VideoClient) submitVideoAndPoll(ctx context.Context, submitPath string,
 	}
 
 	return c.pollVideoJob(ctx, submitPath, body2, resp2.StatusCode, &imagePayment{
-		option:      paymentOption,
-		payload:     paymentPayload,
-		resourceURL: resourceURL,
-		description: paymentReq.Resource.Description,
-		extensions:  paymentReq.Extensions,
+		option:       paymentOption,
+		payload:      paymentPayload,
+		resourceURL:  resourceURL,
+		description:  paymentReq.Resource.Description,
+		extensions:   paymentReq.Extensions,
+		submitHeader: resp2.Header,
 	})
 }
 

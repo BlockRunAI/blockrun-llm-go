@@ -155,6 +155,13 @@ func WithRPCHTTPClient(client *http.Client) RPCClientOption {
 	}
 }
 
+// WithRPCMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithRPCMaxCostPerCall(usd float64) RPCClientOption {
+	return func(c *RPCClient) { c.setMaxCostPerCall(usd) }
+}
+
 // NewRPCClient creates a new BlockRun multi-chain RPC client.
 //
 // If privateKey is empty, it will be read from the BLOCKRUN_WALLET_KEY

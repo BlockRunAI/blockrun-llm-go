@@ -73,6 +73,13 @@ func WithVoiceHTTPClient(client *http.Client) VoiceClientOption {
 	}
 }
 
+// WithVoiceMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithVoiceMaxCostPerCall(usd float64) VoiceClientOption {
+	return func(c *VoiceClient) { c.setMaxCostPerCall(usd) }
+}
+
 // NewVoiceClient creates a new BlockRun Voice client.
 //
 // If privateKey is empty, it will be read from the BLOCKRUN_WALLET_KEY

@@ -204,6 +204,33 @@ All of this happens in one method call — you just get the response back (or a
 **Your private key never leaves your machine** — it only signs payments locally;
 only the signature is transmitted. BlockRun is non-custodial and never holds your funds.
 
+### Capping what one call can cost
+
+The 402 names the price, and the SDK pays it. To put a ceiling on that, set a
+per-call cap; a 402 asking for more is refused before anything is signed:
+
+```go
+client, err := blockrun.NewLLMClient("", blockrun.WithMaxCostPerCall(0.05)) // $0.05
+// Each client has its own: WithImageMaxCostPerCall, WithVideoMaxCostPerCall, ...
+
+_, err = client.Chat(ctx, model, prompt)
+var capErr *blockrun.MaxCostExceededError
+if errors.As(err, &capErr) {
+    // capErr.Amount is what was asked, in USDC base units; nothing was paid.
+}
+```
+
+The cap is per payment, not per session, and applies to both wallet rails. The
+API-key rail signs nothing locally, so it does not apply there.
+
+Whatever the cap, the SDK signs only USDC on Base mainnet or Solana mainnet,
+refuses an EIP-3009 authorization valid for longer than an hour, and signs at
+most 4 payments while following one Solana media job, spread across its time
+budget.
+
+The cap is rounded to the nearest USDC base unit ($0.000001), so a cap written
+with more than six decimals can admit up to $0.0000005 more than written.
+
 ### What it costs & how to verify
 
 - **Per call, pay-as-you-go.** Price is set per endpoint/model (see [Available Models](#available-models)); free NVIDIA models settle $0.
@@ -1196,6 +1223,9 @@ if err != nil {
     switch e := err.(type) {
     case *blockrun.ValidationError:
         fmt.Printf("Invalid input: %s - %s\n", e.Field, e.Message)
+    case *blockrun.MaxCostExceededError:
+        // Above WithMaxCostPerCall; nothing was signed or sent.
+        fmt.Printf("Over the per-call cap: %v\n", e)
     case *blockrun.PaymentError:
         // Wallet rail: underfunded. API-key rail: out of credit —
         // the message names the top-up page.

@@ -54,6 +54,13 @@ func WithPhoneHTTPClient(client *http.Client) PhoneClientOption {
 	}
 }
 
+// WithPhoneMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithPhoneMaxCostPerCall(usd float64) PhoneClientOption {
+	return func(c *PhoneClient) { c.setMaxCostPerCall(usd) }
+}
+
 // PhonePrices mirrors src/lib/twilio.ts PHONE_PRICES on the backend
 // (settled USDC amount per endpoint).
 var PhonePrices = map[string]float64{

@@ -53,6 +53,9 @@ type ImageClient struct {
 	// pollInterval is the wait between poll attempts on the async path.
 	// Defaults to imagePollInterval; overridable (mainly for tests).
 	pollInterval time.Duration
+	// pollBudget is the Solana poll budget. Defaults to imagePollBudget;
+	// overridable (mainly for tests).
+	pollBudget time.Duration
 }
 
 // ImageClientOption is a function that configures an ImageClient.
@@ -77,6 +80,13 @@ func WithImageHTTPClient(client *http.Client) ImageClientOption {
 	return func(c *ImageClient) {
 		c.httpClient = client
 	}
+}
+
+// WithImageMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithImageMaxCostPerCall(usd float64) ImageClientOption {
+	return func(c *ImageClient) { c.setMaxCostPerCall(usd) }
 }
 
 // NewImageClient creates a new BlockRun Image client.
@@ -328,7 +338,7 @@ func (c *ImageClient) submitImageAndMaybePoll(ctx context.Context, endpoint stri
 	}
 	paymentPayload, err := c.createPaymentPayload(paymentOption, resourceURL, paymentReq.Resource.Description, paymentReq.Extensions)
 	if err != nil {
-		return nil, &PaymentError{Message: fmt.Sprintf("Failed to create payment: %v", err)}
+		return nil, paymentSignError(err)
 	}
 
 	// Step 3: retry with payment → 200 image data (fast path) or
@@ -414,7 +424,7 @@ func (c *ImageClient) pollImageJob(
 	// polled with the wallet's ownership proof, never a payment.
 	if pay != nil && c.isSolana() {
 		body, header, note, err := c.followSolanaPaidSubmit(ctx, pollKindImage, "Image generation",
-			endpoint, submitBody, submitStatus, pay, imagePollBudget, c.pollInterval)
+			endpoint, submitBody, submitStatus, pay, budgetOr(c.pollBudget, imagePollBudget), c.pollInterval)
 		if err != nil {
 			return nil, err
 		}

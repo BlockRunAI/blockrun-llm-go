@@ -50,6 +50,13 @@ func WithAnthropicTimeout(timeout time.Duration) AnthropicClientOption {
 	}
 }
 
+// WithAnthropicMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithAnthropicMaxCostPerCall(usd float64) AnthropicClientOption {
+	return func(c *AnthropicClient) { c.setMaxCostPerCall(usd) }
+}
+
 // NewAnthropicClient creates a new BlockRun Anthropic-compatible client.
 //
 // If privateKey is empty, it is read from the BLOCKRUN_WALLET_KEY or

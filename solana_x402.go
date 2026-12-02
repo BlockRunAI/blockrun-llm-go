@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,9 +36,10 @@ import (
 // proxy): getAccountInfo, to read the mint's token program and decimals, and
 // getLatestBlockhash. Mirrors the TS SDK optimization (src/x402.ts).
 //
-// getAccountInfo is skipped for USDC: SPL Token fixes `decimals` in
-// InitializeMint and ships no instruction to change it, and USDC's owner is
-// the classic token program, so both values are immutable and known.
+// getAccountInfo is never needed: only USDC is signed (checkSolanaTerms), SPL
+// Token fixes `decimals` in InitializeMint and ships no instruction to change
+// it, and USDC's owner is the classic token program, so both values are
+// immutable and known.
 // getLatestBlockhash is skipped entirely when the 402 requirement carries
 // extra.recentBlockhash (x402-foundation/x402#2693); the per-endpoint cache
 // below is the fallback for servers that do not send one.
@@ -115,13 +117,39 @@ func cachedSolanaBlockhash(rpcURL string) (solana.Hash, error) {
 	return hash, nil
 }
 
-// resolveSolanaMintInfo returns the mint's token program and decimals,
-// hardcoded for USDC and fetched over RPC for any other mint.
-func resolveSolanaMintInfo(rpcURL, mint string) (solana.PublicKey, uint8, error) {
-	if mint == USDCSolanaMainnet {
-		return solana.MustPublicKeyFromBase58(tokenProgramAddress), usdcSolanaDecimals, nil
+// Solana mainnet's CAIP-2 ids. x402 uses the 32-character prefix of the genesis
+// hash; the full hash is accepted too. "solana" is the x402 v1 name.
+const (
+	solanaMainnetCAIP2     = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
+	solanaMainnetCAIP2Full = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
+)
+
+// isSolanaMainnet reports whether network names Solana mainnet.
+func isSolanaMainnet(network string) bool {
+	n := strings.TrimSpace(network)
+	return n == solanaMainnetCAIP2 || n == solanaMainnetCAIP2Full || strings.EqualFold(n, chainSolana)
+}
+
+// checkSolanaTerms refuses a Solana payment option for any network but mainnet
+// or any token but mainnet USDC. The option's asset becomes the TransferChecked
+// mint, so an unpinned asset lets a 402 pick which token leaves the wallet, and
+// the amount is read as six-decimal USDC everywhere else (spend tracking, the
+// per-call cap). USDC's token program and decimals are fixed, so nothing about
+// the mint is looked up over RPC.
+func checkSolanaTerms(option *PaymentOption) error {
+	if !isSolanaMainnet(option.Network) {
+		return &PaymentError{Message: fmt.Sprintf(
+			"refusing to sign: the 402 asks for payment on network %q, but this SDK signs only Solana mainnet USDC (%s)",
+			option.Network, solanaMainnetCAIP2,
+		)}
 	}
-	return solanaMintInfo(rpcURL, mint)
+	if strings.TrimSpace(option.Asset) != USDCSolanaMainnet {
+		return &PaymentError{Message: fmt.Sprintf(
+			"refusing to sign: the 402 asks for asset %q, but this SDK signs only Solana USDC (%s)",
+			option.Asset, USDCSolanaMainnet,
+		)}
+	}
+	return nil
 }
 
 // solanaPaymentEnvelope is the x402 v2 PaymentPayload for the SVM exact scheme,
@@ -151,8 +179,9 @@ func serverProvidedBlockhash(extra map[string]any) (solana.Hash, bool) {
 }
 
 // CreateSolanaPaymentPayload builds a signed x402 SVM exact-scheme payment
-// payload (base64) for the given 402 payment option. rpcURL (blockhash + mint
-// info) defaults to DefaultSolanaRPCURL when empty. resourceURL/description/
+// payload (base64) for the given 402 payment option. Only Solana mainnet USDC is
+// signed; any other network or mint is refused. rpcURL (recent blockhash)
+// defaults to DefaultSolanaRPCURL when empty. resourceURL/description/
 // extensions are accepted for signature parity with CreatePaymentPayload; the
 // SVM envelope does not carry them (matching the Python client).
 func CreateSolanaPaymentPayload(bs58Key string, option *PaymentOption, resourceURL, description string, extensions map[string]any, rpcURL string) (string, error) {
@@ -169,6 +198,9 @@ func CreateSolanaPaymentPayload(bs58Key string, option *PaymentOption, resourceU
 func createSolanaPaymentPayload(bs58Key string, option *PaymentOption, resourceURL, description string, extensions map[string]any, rpcURL string, allowServerBlockhash bool) (string, error) {
 	if option == nil {
 		return "", &PaymentError{Message: "nil payment option"}
+	}
+	if err := checkSolanaTerms(option); err != nil {
+		return "", err
 	}
 	if rpcURL == "" {
 		rpcURL = DefaultSolanaRPCURL
@@ -193,20 +225,15 @@ func createSolanaPaymentPayload(bs58Key string, option *PaymentOption, resourceU
 	if err != nil {
 		return "", &PaymentError{Message: fmt.Sprintf("invalid payTo: %v", err)}
 	}
-	mint, err := solana.PublicKeyFromBase58(option.Asset)
-	if err != nil {
-		return "", &PaymentError{Message: fmt.Sprintf("invalid asset mint: %v", err)}
-	}
+	// checkSolanaTerms pinned the asset to USDC, whose token program and
+	// decimals are immutable.
+	mint := solana.MustPublicKeyFromBase58(USDCSolanaMainnet)
+	tokenProgram := solana.MustPublicKeyFromBase58(tokenProgramAddress)
+	decimals := uint8(usdcSolanaDecimals)
 
 	amount, err := strconv.ParseUint(option.Amount, 10, 64)
 	if err != nil {
 		return "", &PaymentError{Message: fmt.Sprintf("invalid amount %q: %v", option.Amount, err)}
-	}
-
-	// Token program + decimals (Token vs Token-2022); hardcoded for USDC.
-	tokenProgram, decimals, err := resolveSolanaMintInfo(rpcURL, option.Asset)
-	if err != nil {
-		return "", &PaymentError{Message: fmt.Sprintf("failed to fetch mint info: %v", err)}
 	}
 
 	// Server-provided blockhash (x402-foundation/x402#2693): when the 402
@@ -394,39 +421,6 @@ func solanaLatestBlockhash(rpcURL string) (solana.Hash, error) {
 		return solana.Hash{}, fmt.Errorf("empty blockhash in rpc response")
 	}
 	return solana.HashFromBase58(res.Value.Blockhash)
-}
-
-// solanaMintInfo returns the mint's token program (owner) and decimals.
-func solanaMintInfo(rpcURL, mint string) (solana.PublicKey, uint8, error) {
-	var res struct {
-		Value *struct {
-			Owner string   `json:"owner"`
-			Data  []string `json:"data"` // [base64Data, "base64"]
-		} `json:"value"`
-	}
-	err := solanaRPCCall(rpcURL, "getAccountInfo", []any{mint, map[string]string{"encoding": "base64", "commitment": "confirmed"}}, &res)
-	if err != nil {
-		return solana.PublicKey{}, 0, err
-	}
-	if res.Value == nil {
-		return solana.PublicKey{}, 0, fmt.Errorf("mint account not found: %s", mint)
-	}
-	owner, err := solana.PublicKeyFromBase58(res.Value.Owner)
-	if err != nil {
-		return solana.PublicKey{}, 0, fmt.Errorf("invalid mint owner: %w", err)
-	}
-	if len(res.Value.Data) < 1 {
-		return solana.PublicKey{}, 0, fmt.Errorf("mint account has no data")
-	}
-	raw, err := base64.StdEncoding.DecodeString(res.Value.Data[0])
-	if err != nil {
-		return solana.PublicKey{}, 0, fmt.Errorf("decode mint data: %w", err)
-	}
-	// SPL Mint layout: decimals is at byte offset 44.
-	if len(raw) < 45 {
-		return solana.PublicKey{}, 0, fmt.Errorf("mint data too short: %d bytes", len(raw))
-	}
-	return owner, raw[44], nil
 }
 
 func truncate(b []byte, n int) string {

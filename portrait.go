@@ -55,6 +55,13 @@ func WithPortraitHTTPClient(client *http.Client) PortraitClientOption {
 	}
 }
 
+// WithPortraitMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithPortraitMaxCostPerCall(usd float64) PortraitClientOption {
+	return func(c *PortraitClient) { c.setMaxCostPerCall(usd) }
+}
+
 // NewPortraitClient creates a new BlockRun Portrait client.
 //
 // If privateKey is empty, it will be read from the BLOCKRUN_WALLET_KEY

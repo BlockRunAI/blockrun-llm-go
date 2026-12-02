@@ -2,6 +2,8 @@ package blockrun
 
 import (
 	"crypto/ed25519"
+	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -45,6 +47,61 @@ const (
 	// one payment sent for the finished job.
 	pollKindVideo = "video"
 )
+
+// pollProofMaxSkew is the gateway's POLL_AUTH_MAX_SKEW_S: how far a proof's
+// timestamp may sit from the gateway's clock, either way.
+const pollProofMaxSkew = 300 * time.Second
+
+// pollClockMinCorrection is the smallest skew pollClock corrects for. A Date
+// header has one-second resolution and arrives after a network trip, so a
+// smaller offset is noise; anything under it is far inside pollProofMaxSkew.
+const pollClockMinCorrection = 60 * time.Second
+
+// pollClock dates ownership proofs on the gateway's clock rather than the
+// local one. A local clock more than pollProofMaxSkew off makes the gateway
+// refuse every proof as stale, which would push a paid job onto pay-per-poll
+// for nothing. The gateway's clock is read from the Date header every response
+// carries (the paid submit's included), so the very first proof is already
+// corrected.
+type pollClock struct {
+	offset time.Duration
+}
+
+// now is the local time shifted onto the gateway's clock.
+func (c *pollClock) now() time.Time { return time.Now().Add(c.offset) }
+
+// observe reads a response's Date header and reports whether the correction
+// changed. Offsets under pollClockMinCorrection are treated as none, so a
+// well-synced machine signs exactly as before.
+func (c *pollClock) observe(h http.Header) bool {
+	if h == nil {
+		return false
+	}
+	served, err := http.ParseTime(h.Get("Date"))
+	if err != nil {
+		return false
+	}
+	off := time.Until(served).Round(time.Second)
+	if off < pollClockMinCorrection && off > -pollClockMinCorrection {
+		off = 0
+	}
+	if d := off - c.offset; d < pollClockMinCorrection/2 && d > -pollClockMinCorrection/2 {
+		return false
+	}
+	c.offset = off
+	return true
+}
+
+// pollProofResumeSteps says how to fetch a job by hand when the SDK has given
+// up on it: the poll URL, the job id the proof signs, and the exact proof. The
+// SDK has no public resume call, so this is the way back to a job already paid.
+func pollProofResumeSteps(kind, jobID, pollURL string) string {
+	return fmt.Sprintf(
+		"To resume, GET %s from the same wallet with headers %s (its base58 public key), %s (unix seconds, within %d s of the gateway's clock — check this machine's clock) and %s (base58 ed25519 signature over %q).",
+		pollURL, pollHeaderWallet, pollHeaderTimestamp, int(pollProofMaxSkew.Seconds()), pollHeaderSignature,
+		"blockrun-poll:v1:"+kind+":"+jobID+":<unix seconds>",
+	)
+}
 
 // pollAuthMessage is the exact UTF-8 text the gateway verifies.
 func pollAuthMessage(kind, jobID string, timestampS int64) string {
