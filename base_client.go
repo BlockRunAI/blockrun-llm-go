@@ -44,8 +44,12 @@ type baseClient struct {
 	chain string
 	// solanaKey is the bs58 Solana signing key (only set when chain == "solana").
 	solanaKey string
-	// solanaRPCURL fetches blockhash + mint info while signing (chain == "solana").
+	// solanaRPCURL fetches the recent blockhash while signing (chain == "solana").
 	solanaRPCURL string
+
+	// maxCostPerCall is the opt-in per-payment cap set by WithMaxCostPerCall
+	// and its per-client twins; nil means no cap. See max_cost.go.
+	maxCostPerCall *maxCostCap
 }
 
 // jobPollBudget and jobPollInterval bound a job that answers 202 to a plain
@@ -277,6 +281,21 @@ func (bc *baseClient) signPayment(option *PaymentOption, resourceURL, descriptio
 	// but the guard belongs at the choke point, not at one of six call sites.
 	if !bc.hasWallet() {
 		return "", &PaymentError{Message: "endpoint returned 402 but no wallet is configured"}
+	}
+	if option == nil {
+		return "", &PaymentError{Message: "nil payment option"}
+	}
+	// Every term below comes from a 402, which whoever answers the request
+	// writes. Each is checked before anything is signed, so a refusal means
+	// nothing left the machine. The Solana signer pins its own network and mint
+	// (checkSolanaTerms) because CreateSolanaPaymentPayload is exported too.
+	if !bc.isSolana() {
+		if err := checkBaseTerms(option); err != nil {
+			return "", err
+		}
+	}
+	if err := bc.checkMaxCostPerCall(option.Amount); err != nil {
+		return "", err
 	}
 	if bc.isSolana() {
 		return createSolanaPaymentPayload(bc.solanaKey, option, resourceURL, description, extensions, bc.solanaRPCURL, allowServerBlockhash)
@@ -574,7 +593,7 @@ func (bc *baseClient) handleGetPaymentAndRetry(ctx context.Context, url string, 
 
 	paymentPayload, err := bc.createPaymentPayload(paymentOption, resourceURL, paymentReq.Resource.Description, paymentReq.Extensions)
 	if err != nil {
-		return nil, &PaymentError{Message: fmt.Sprintf("Failed to create payment: %v", err)}
+		return nil, paymentSignError(err)
 	}
 
 	retryReq, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -714,7 +733,7 @@ func (bc *baseClient) handlePaymentAndRetryHeaders(ctx context.Context, url stri
 	// Create signed payment payload
 	paymentPayload, err := bc.createPaymentPayload(paymentOption, resourceURL, paymentReq.Resource.Description, paymentReq.Extensions)
 	if err != nil {
-		return nil, nil, &PaymentError{Message: fmt.Sprintf("Failed to create payment: %v", err)}
+		return nil, nil, paymentSignError(err)
 	}
 
 	// Retry with payment signature
@@ -825,10 +844,16 @@ func (bc *baseClient) resolvePollURL(u string) (string, error) {
 	// credential, but PAYMENT-SIGNATURE is one too: image.go and video.go set
 	// it on every poll, so a gateway answering with
 	// poll_url: "https://attacker.example/job" collects a signed payment
-	// authorization. It can only ever pay BlockRun's own treasury, so this is
-	// disclosure plus griefing — burn the nonce and the caller's real
-	// settlement fails as a replay — rather than theft. Guarding one rail and
-	// not the other, in this one function, was the asymmetry worth closing.
+	// authorization. That authorization pays whatever payTo the 402 named, and
+	// nothing in this SDK pins payTo to BlockRun's treasury: the 402 is written
+	// by whoever answered the submit. If that was BlockRun's gateway, a
+	// collector can settle the authorization to BlockRun (charging the caller
+	// for nothing) or burn its nonce so the caller's real settlement fails as a
+	// replay. If the 402 itself was not BlockRun's, the payee is the
+	// attacker's, and this origin check is not what stands in the way; the
+	// bounded authorization window, the pinned chain and token, and
+	// WithMaxCostPerCall limit that case. Guarding one rail and not the other,
+	// in this one function, was the asymmetry worth closing.
 	if target.IsAbs() || target.Host != "" {
 		if target.User != nil || !sameOrigin(target, gateway) {
 			return "", fmt.Errorf("refusing to send a payment credential to a different polling origin")

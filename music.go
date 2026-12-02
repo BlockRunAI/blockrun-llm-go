@@ -70,6 +70,13 @@ func WithMusicHTTPClient(client *http.Client) MusicClientOption {
 	}
 }
 
+// WithMusicMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithMusicMaxCostPerCall(usd float64) MusicClientOption {
+	return func(c *MusicClient) { c.setMaxCostPerCall(usd) }
+}
+
 // NewMusicClient creates a new BlockRun Music client.
 //
 // If privateKey is empty, it will be read from the BLOCKRUN_WALLET_KEY

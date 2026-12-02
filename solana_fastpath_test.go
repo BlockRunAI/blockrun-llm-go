@@ -22,6 +22,8 @@ import (
 )
 
 // solanaRPCCounter serves getLatestBlockhash and getAccountInfo, counting calls.
+// getAccountInfo is served only so a regression that brings the mint lookup
+// back is counted rather than failing on an unknown method.
 type solanaRPCCounter struct {
 	blockhashCalls atomic.Int64
 	mintCalls      atomic.Int64
@@ -148,22 +150,19 @@ func TestUSDCPaymentSkipsMintRPC(t *testing.T) {
 	}
 }
 
-// TestNonUSDCPaymentFetchesMintInfo: any other mint still resolves its token
-// program and decimals over RPC.
-func TestNonUSDCPaymentFetchesMintInfo(t *testing.T) {
+// TestNonUSDCMintIsNeverLookedUp: the RPC mint lookup is gone. Only USDC is
+// signed, so any other mint is refused before a single RPC call (see
+// TestSolanaSigning_RefusesAnyMintButUSDC for the refusal itself).
+func TestNonUSDCMintIsNeverLookedUp(t *testing.T) {
 	resetSolanaBlockhashCacheForTest(t)
 	counter, srv := newRPCCounterServer(t, 9)
 	otherMint := solana.NewWallet().PublicKey().String()
 
-	payload, err := CreateSolanaPaymentPayload(testSolanaKey(t), testPaymentOption(otherMint), "https://x", "", nil, srv.URL)
-	if err != nil {
-		t.Fatalf("CreateSolanaPaymentPayload: %v", err)
+	if _, err := CreateSolanaPaymentPayload(testSolanaKey(t), testPaymentOption(otherMint), "https://x", "", nil, srv.URL); err == nil {
+		t.Fatal("a non-USDC mint was signed")
 	}
-	if got := counter.mintCalls.Load(); got != 1 {
-		t.Errorf("getAccountInfo calls = %d, want 1", got)
-	}
-	if got := transferDecimals(t, decodePaymentTx(t, payload)); got != 9 {
-		t.Errorf("decimals = %d, want 9 from RPC", got)
+	if got := counter.mintCalls.Load(); got != 0 {
+		t.Errorf("getAccountInfo calls = %d, want 0", got)
 	}
 }
 

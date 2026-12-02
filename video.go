@@ -93,6 +93,13 @@ func WithVideoHTTPClient(client *http.Client) VideoClientOption {
 	}
 }
 
+// WithVideoMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithVideoMaxCostPerCall(usd float64) VideoClientOption {
+	return func(c *VideoClient) { c.setMaxCostPerCall(usd) }
+}
+
 // NewVideoClient creates a new BlockRun Video client.
 //
 // If privateKey is empty, it will be read from the BLOCKRUN_WALLET_KEY
@@ -456,7 +463,7 @@ func (c *VideoClient) submitVideoAndPoll(ctx context.Context, submitPath string,
 	}
 	paymentPayload, err := c.createPaymentPayload(paymentOption, resourceURL, paymentReq.Resource.Description, paymentReq.Extensions)
 	if err != nil {
-		return nil, &PaymentError{Message: fmt.Sprintf("Failed to create payment: %v", err)}
+		return nil, paymentSignError(err)
 	}
 
 	// Step 3: submit with payment -> 202 { id, poll_url }.

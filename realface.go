@@ -68,6 +68,13 @@ func WithRealFaceHTTPClient(client *http.Client) RealFaceClientOption {
 	}
 }
 
+// WithRealFaceMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithRealFaceMaxCostPerCall(usd float64) RealFaceClientOption {
+	return func(c *RealFaceClient) { c.setMaxCostPerCall(usd) }
+}
+
 // NewRealFaceClient creates a new BlockRun RealFace client.
 //
 // If privateKey is empty, it will be read from the BLOCKRUN_WALLET_KEY

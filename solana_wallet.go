@@ -29,7 +29,7 @@ const (
 	DefaultSolanaAPIURL = "https://sol.blockrun.ai/api"
 
 	// DefaultSolanaRPCURL is BlockRun's free Solana JSON-RPC proxy, used to fetch
-	// the recent blockhash and mint info while signing. Override with SOLANA_RPC_URL.
+	// the recent blockhash while signing. Override with SOLANA_RPC_URL.
 	DefaultSolanaRPCURL = "https://sol.blockrun.ai/api/v1/solana/rpc"
 
 	// USDCSolanaMainnet is the USDC SPL mint on Solana mainnet.

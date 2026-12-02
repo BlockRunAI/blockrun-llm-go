@@ -58,6 +58,13 @@ func WithSurfHTTPClient(client *http.Client) SurfClientOption {
 	}
 }
 
+// WithSurfMaxCostPerCall caps what one payment may cost, in USD; a 402 asking
+// for more is refused with *MaxCostExceededError before anything is signed. See
+// WithMaxCostPerCall.
+func WithSurfMaxCostPerCall(usd float64) SurfClientOption {
+	return func(c *SurfClient) { c.setMaxCostPerCall(usd) }
+}
+
 // NewSurfClient creates a new BlockRun Surf client.
 //
 // If privateKey is empty, it will be read from the BLOCKRUN_WALLET_KEY

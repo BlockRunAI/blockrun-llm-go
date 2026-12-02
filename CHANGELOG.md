@@ -2,6 +2,51 @@
 
 All notable changes to blockrun-llm-go will be documented in this file.
 
+## Unreleased
+
+Reported in an outside threat model (source review). Every term below comes
+from a 402, which whoever answers the request writes; each is now checked
+before anything is signed, so a refusal means no payment left the machine.
+
+### Fixed: payment terms
+
+- **A Base authorization is valid for at most an hour.** `validBefore` was
+  `now + maxTimeoutSeconds` straight from the 402, so a 402 could ask for an
+  authorization that stayed settleable for years. A `maxTimeoutSeconds` of 0 or
+  less, or above 3600, is refused. BlockRun's gateways send 300; the image and
+  video clients still raise that to 600.
+- **Base signs only Base mainnet USDC.** The EIP-712 domain was always Base
+  USDC, but a 402 naming another network or token was signed anyway. A network
+  other than `eip155:8453` (or `base`) and an asset other than
+  `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` are refused. The SDK supports no
+  other EVM chain.
+- **Solana signs only mainnet USDC.** The 402's asset became the
+  `TransferChecked` mint, and any mint but USDC had its decimals read over RPC,
+  so a 402 could choose which token left the wallet. Any mint but
+  `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, and any network but Solana
+  mainnet (`solana`, `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` or the full
+  genesis-hash form), is refused, and the RPC mint lookup is gone.
+- **A Solana video's completion payment must match the submit.** The poll's 402
+  was checked for asset and network only; `payTo` and `amount` must now equal
+  the submit's too.
+
+### Fixed: Solana media polls
+
+- **Pay-per-poll is bounded.** When the gateway refuses the poll-ownership
+  proof, image and music fall back to signing a payment on every poll, and video
+  did the same when a paid poll answered 202. Each is a full, independently
+  settleable transfer, so a 300s job could draw about 100 of them. At most 4
+  payments are signed per job, whatever they are answered with; past that the
+  call fails and the error says how to resume the job with the same wallet.
+
+### Added
+
+- **`WithMaxCostPerCall(usd)`** and a twin per client (`WithImageMaxCostPerCall`,
+  `WithVideoMaxCostPerCall`, `WithMusicMaxCostPerCall`, …): a 402 asking for more
+  than the cap is refused with `*MaxCostExceededError` before anything is signed,
+  on Base and Solana. Off by default. The API-key rail signs nothing, so it does
+  not apply there.
+
 ## 0.24.1
 
 Docs only. `GenerateAudio`: the gateway now turns synced audio on by default for

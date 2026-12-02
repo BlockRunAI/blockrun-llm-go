@@ -6,7 +6,7 @@ package blockrun
 // Solana via sol.blockrun.ai (SVM exact-scheme x402) instead of Base (EIP-712).
 // privateKey is a bs58 Solana key; if empty it is loaded via LoadSolanaWallet
 // (SOLANA_WALLET_KEY → ~/.*/solana-wallet.json → ~/.blockrun/.solana-session).
-// rpcURL (blockhash + mint info) defaults to DefaultSolanaRPCURL / SOLANA_RPC_URL
+// rpcURL (recent blockhash) defaults to DefaultSolanaRPCURL / SOLANA_RPC_URL
 // when empty. Use the same With*APIURL / With*Timeout options as the Base clients.
 
 // NewLLMClientSolana creates an LLM client paid on Solana.

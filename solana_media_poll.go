@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net/http"
 	"strconv"
 	"strings"
@@ -68,6 +69,7 @@ func (j *solanaPaidJob) paidNote() string {
 // image), the rest of this job is polled the old way — a signed payment on
 // each poll, which the gateway verifies against the job's payer and does not
 // charge again (the submit already settled). That switch is logged once and never reversed.
+// At most solanaMaxSignedPolls such payments are signed per job.
 //
 // 202 (queued / in_progress) and 503/504 mean "not yet" and are retried, as is
 // a poll that got no answer at all: a proof poll costs nothing, and giving up
@@ -88,6 +90,10 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 	deadline := time.Now().Add(job.budget)
 	wait := job.interval
 	transportErrors := 0
+	// signedPolls counts the payments signed on fallback polls. The submit
+	// already settled, so each one is pure exposure: bounded, and counted when
+	// it is signed, whatever answer it later gets.
+	signedPolls := 0
 
 	for time.Now().Before(deadline) {
 		if wait > 0 {
@@ -119,8 +125,15 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 			}
 			// A fresh signature (and blockhash) for every poll: the submit's
 			// transaction has already landed, and a blockhash dies in ~60-90s.
-			// The gateway only verifies it to learn the payer; it settled at
-			// the POST and does not charge a poll.
+			// An honest gateway only verifies it to learn the payer; it settled
+			// at the POST and does not charge a poll. But every one of these is
+			// a full transfer that could be settled, so only a few are signed.
+			if signedPolls >= solanaMaxSignedPolls {
+				return nil, nil, &PaymentError{Message: fmt.Sprintf(
+					"%s: the gateway refused the poll-ownership proof and %d paid polls did not finish the job (last status: %s); no more payments are signed for it. %s",
+					job.label, signedPolls, lastStatus, job.paidNote(),
+				)}
+			}
 			sig, err := bc.signPayment(job.pay.option, job.pay.resourceURL, job.pay.description, job.pay.extensions, false)
 			if err != nil {
 				transportErrors++
@@ -129,6 +142,7 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 				}
 				continue
 			}
+			signedPolls++
 			req.Header.Set("PAYMENT-SIGNATURE", sig)
 		}
 
@@ -329,7 +343,7 @@ func (bc *baseClient) solanaPaidMediaPost(
 	}
 	paymentPayload, err := bc.createPaymentPayload(paymentOption, resourceURL, paymentReq.Resource.Description, paymentReq.Extensions)
 	if err != nil {
-		return nil, false, &PaymentError{Message: fmt.Sprintf("Failed to create payment: %v", err)}
+		return nil, false, paymentSignError(err)
 	}
 
 	req2, err := http.NewRequestWithContext(ctx, http.MethodPost, submitURL, bytes.NewReader(jsonBody))
@@ -436,6 +450,14 @@ func (bc *baseClient) followSolanaPaidSubmit(
 // poll reads the job's settlement record.
 const solanaMaxPaidPollRefusals = 4
 
+// solanaMaxSignedPolls bounds every payment signed while following one Solana
+// media job, whatever the gateway answered to it (202, 502, 503, 504 included).
+// Each one is a complete, independently settleable TransferChecked for the
+// full price, so a pay-per-poll fallback without a bound hands the gateway
+// about one transfer per poll interval for the whole budget (~100 over 300s at
+// 3s). Past the bound the job stops and the error says how to resume it.
+const solanaMaxSignedPolls = solanaMaxPaidPollRefusals
+
 // followSolanaVideoJob follows a Solana video job. The submit only verified the
 // payment, so nothing is charged until the job finishes, and a failed job is
 // never charged.
@@ -486,6 +508,11 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 	wait := interval
 	failures := 0
 	refusalsLeft := solanaMaxPaidPollRefusals
+	// signedPolls counts every payment signed for this job. refusalsLeft only
+	// counts the answers that read as a refusal, so a gateway answering every
+	// paid poll with 202 would otherwise draw a fresh transfer per poll until
+	// the budget ran out.
+	signedPolls := 0
 	// paidAmount is the amount last signed for this job; "" until one is sent.
 	paidAmount := ""
 
@@ -609,10 +636,17 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 		}
 
 		// Pay from this challenge: one payment, on a fresh blockhash.
+		if signedPolls >= solanaMaxSignedPolls {
+			return nil, &PaymentError{Message: fmt.Sprintf(
+				"Signed %d payments for this video without it being delivered (last status: %s); no more are signed. %s",
+				signedPolls, lastStatus, resumeNote(),
+			)}
+		}
 		payload, option, err := c.signFromChallenge(challengeHeader, challengeBody, pollURL, pay)
 		if err != nil {
 			return nil, &PaymentError{Message: fmt.Sprintf("Failed to pay for the finished video: %v. %s", err, resumeNote())}
 		}
+		signedPolls++
 		paidAmount = option.Amount
 
 		paidResp, paidBody, err := get(func(req *http.Request) { req.Header.Set("PAYMENT-SIGNATURE", payload) })
@@ -694,6 +728,12 @@ func (c *VideoClient) signFromChallenge(header http.Header, body []byte, pollURL
 			return "", nil, fmt.Errorf("the completion challenge asks for asset %s on %s, but the job was submitted with %s on %s",
 				option.Asset, option.Network, pay.option.Asset, pay.option.Network)
 		}
+		// Who is paid and how much were quoted at submit too. A poll's 402 is
+		// written by whoever answers the poll, so it may not change either.
+		if option.PayTo != pay.option.PayTo || !sameAmount(option.Amount, pay.option.Amount) {
+			return "", nil, fmt.Errorf("the completion challenge asks for %s to %s, but the job was submitted for %s to %s",
+				option.Amount, option.PayTo, pay.option.Amount, pay.option.PayTo)
+		}
 		description, extensions = req.Resource.Description, req.Extensions
 		if req.Resource.URL != "" {
 			resourceURL = req.Resource.URL
@@ -704,4 +744,12 @@ func (c *VideoClient) signFromChallenge(header http.Header, body []byte, pollURL
 		return "", nil, err
 	}
 	return payload, option, nil
+}
+
+// sameAmount compares two base-10 integer amounts by value, so "1000" and
+// "01000" agree. Anything that does not parse is never the same.
+func sameAmount(a, b string) bool {
+	x, okA := new(big.Int).SetString(strings.TrimSpace(a), 10)
+	y, okB := new(big.Int).SetString(strings.TrimSpace(b), 10)
+	return okA && okB && x.Cmp(y) == 0
 }
