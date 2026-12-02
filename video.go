@@ -67,6 +67,9 @@ type VideoClient struct {
 	// pollInterval is the wait between poll attempts. Defaults to
 	// videoPollInterval; overridable (mainly for tests).
 	pollInterval time.Duration
+	// pollBudget is the Solana poll budget. Defaults to videoPollBudget;
+	// overridable (mainly for tests).
+	pollBudget time.Duration
 }
 
 // VideoClientOption is a function that configures a VideoClient.
@@ -491,11 +494,12 @@ func (c *VideoClient) submitVideoAndPoll(ctx context.Context, submitPath string,
 	}
 
 	return c.pollVideoJob(ctx, submitPath, body2, resp2.StatusCode, &imagePayment{
-		option:      paymentOption,
-		payload:     paymentPayload,
-		resourceURL: resourceURL,
-		description: paymentReq.Resource.Description,
-		extensions:  paymentReq.Extensions,
+		option:       paymentOption,
+		payload:      paymentPayload,
+		resourceURL:  resourceURL,
+		description:  paymentReq.Resource.Description,
+		extensions:   paymentReq.Extensions,
+		submitHeader: resp2.Header,
 	})
 }
 

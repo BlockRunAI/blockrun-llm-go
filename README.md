@@ -225,7 +225,11 @@ API-key rail signs nothing locally, so it does not apply there.
 
 Whatever the cap, the SDK signs only USDC on Base mainnet or Solana mainnet,
 refuses an EIP-3009 authorization valid for longer than an hour, and signs at
-most 4 payments while following one Solana media job.
+most 4 payments while following one Solana media job, spread across its time
+budget.
+
+The cap is rounded to the nearest USDC base unit ($0.000001), so a cap written
+with more than six decimals can admit up to $0.0000005 more than written.
 
 ### What it costs & how to verify
 

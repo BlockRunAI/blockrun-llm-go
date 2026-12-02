@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -222,17 +223,66 @@ var unfinishedPaidPollAnswers = []paidPollAnswer{
 	{"504", http.StatusGatewayTimeout},
 }
 
+// paidPollLog records when each signed poll reached the gateway.
+type paidPollLog struct {
+	mu     sync.Mutex
+	at     []time.Time
+	proofs int // proof polls sent after the first paid poll
+}
+
+func (l *paidPollLog) paid() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.at)
+}
+
+func (l *paidPollLog) record(r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r.Header.Get("PAYMENT-SIGNATURE") != "" {
+		l.at = append(l.at, time.Now())
+	} else if r.Header.Get(pollHeaderSignature) != "" && len(l.at) > 0 {
+		l.proofs++
+	}
+}
+
+// assertSpread checks the signed polls are spaced across the budget rather
+// than spent back to back, and that the free proof was retried between them.
+func (l *paidPollLog) assertSpread(t *testing.T, budget time.Duration) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.at) > solanaMaxSignedPolls {
+		t.Errorf("%d signed polls reached the gateway, want at most %d", len(l.at), solanaMaxSignedPolls)
+	}
+	min := solanaPaidPollSpacing(budget, time.Millisecond) * 8 / 10
+	for i := 1; i < len(l.at); i++ {
+		if gap := l.at[i].Sub(l.at[i-1]); gap < min {
+			t.Errorf("signed polls %d and %d were %v apart, want at least ~%v (budget/%d)", i, i+1, gap, min, solanaMaxSignedPolls)
+		}
+	}
+	if len(l.at) > 1 && l.proofs == 0 {
+		t.Error("the ownership proof was never retried between paid polls")
+	}
+}
+
+const fallbackTestBudget = 400 * time.Millisecond
+
 func TestSolanaPaidJob_FallbackSignsABoundedNumberOfPolls(t *testing.T) {
 	for _, kind := range []struct {
-		name, route string
-		run         func(t *testing.T, ctx context.Context, apiURL, rpcURL string) error
+		name, route, kind string
+		run               func(t *testing.T, apiURL, rpcURL string) error
 	}{
-		{"music", "/api/v1/audio/generations", func(t *testing.T, ctx context.Context, apiURL, rpcURL string) error {
-			_, err := newSolMusicClient(t, apiURL, rpcURL).Generate(ctx, "a song", nil)
+		{"music", "/api/v1/audio/generations", pollKindAudio, func(t *testing.T, apiURL, rpcURL string) error {
+			c := newSolMusicClient(t, apiURL, rpcURL)
+			c.pollBudget = fallbackTestBudget
+			_, err := c.Generate(context.Background(), "a song", nil)
 			return err
 		}},
-		{"image", "/api/v1/images/generations", func(t *testing.T, ctx context.Context, apiURL, rpcURL string) error {
-			_, err := newSolImageClient(t, apiURL, rpcURL).Generate(ctx, "a cat", nil)
+		{"image", "/api/v1/images/generations", pollKindImage, func(t *testing.T, apiURL, rpcURL string) error {
+			c := newSolImageClient(t, apiURL, rpcURL)
+			c.pollBudget = fallbackTestBudget
+			_, err := c.Generate(context.Background(), "a cat", nil)
 			return err
 		}},
 	} {
@@ -240,34 +290,37 @@ func TestSolanaPaidJob_FallbackSignsABoundedNumberOfPolls(t *testing.T) {
 			t.Run(kind.name+"/"+answer.name, func(t *testing.T) {
 				captureLog(t)
 				g := newSolGateway(t, kind.route, "job-1")
-				var signed atomic.Int32
+				var log paidPollLog
 				g.pollAnswer = func(n int, r *http.Request, w http.ResponseWriter) {
+					log.record(r)
 					if r.Header.Get("PAYMENT-SIGNATURE") == "" {
-						// The proof is refused: every later poll has to pay.
-						w.WriteHeader(http.StatusNotFound)
+						w.WriteHeader(http.StatusNotFound) // the proof is refused, every time
 						return
 					}
-					signed.Add(1)
 					w.WriteHeader(answer.status)
 					_, _ = io.WriteString(w, `{"status":"in_progress"}`)
 				}
 				apiURL, rpcURL := g.start()
-				// Without a bound this signs one full transfer every few ms until
-				// the context ends; with one it stops long before.
-				ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-				defer cancel()
-				err := kind.run(t, ctx, apiURL, rpcURL)
+				start := time.Now()
+				err := kind.run(t, apiURL, rpcURL)
 				if err == nil {
 					t.Fatal("an unfinished job returned no error")
 				}
-				if n := signed.Load(); n > solanaMaxSignedPolls {
-					t.Errorf("%d signed polls reached the gateway, want at most %d", n, solanaMaxSignedPolls)
+				log.assertSpread(t, fallbackTestBudget)
+				if elapsed := time.Since(start); elapsed < fallbackTestBudget*9/10 {
+					t.Errorf("gave up after %v, before the %v budget: an honest slow job would be abandoned", elapsed, fallbackTestBudget)
 				}
-				if ctx.Err() != nil {
-					t.Errorf("the job ran until the caller's deadline instead of stopping at the bound: %v", err)
-				}
-				if !strings.Contains(err.Error(), "Payment was settled at submit") {
-					t.Errorf("err = %v; want the paid note, since the submit settled", err)
+				// The job was paid at submit and there is no resume call, so the
+				// error has to carry everything needed to fetch it by hand.
+				for _, want := range []string{
+					"Payment was settled at submit",
+					g.defaultPollPath(),
+					"x-poll-signature",
+					"blockrun-poll:v1:" + kind.kind + ":job-1:<unix seconds>",
+				} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("err does not contain %q: %v", want, err)
+					}
 				}
 			})
 		}
@@ -279,35 +332,41 @@ func TestSolanaVideo_FallbackSignsABoundedNumberOfPolls(t *testing.T) {
 		t.Run(answer.name, func(t *testing.T) {
 			captureLog(t)
 			g := newSolGateway(t, solVideoRoute, "job-1")
-			var signed atomic.Int32
+			var log paidPollLog
 			g.pollAnswer = func(n int, r *http.Request, w http.ResponseWriter) {
+				log.record(r)
 				switch {
 				case r.Header.Get(pollHeaderSignature) != "":
-					w.WriteHeader(http.StatusBadRequest) // proof refused
+					w.WriteHeader(http.StatusBadRequest) // proof refused, every time
 				case r.Header.Get("PAYMENT-SIGNATURE") == "":
 					solChallenge(g, w, "in_progress")
 				default:
-					signed.Add(1)
 					w.WriteHeader(answer.status)
 					_, _ = io.WriteString(w, `{"status":"in_progress","payment_status":"verified"}`)
 				}
 			}
 			apiURL, rpcURL := g.start()
 			c := solVideoClient(t, apiURL, rpcURL)
-			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-			defer cancel()
-			_, err := c.Generate(ctx, "a cat", nil)
+			c.pollBudget = fallbackTestBudget
+			start := time.Now()
+			_, err := c.Generate(context.Background(), "a cat", nil)
 			if err == nil {
 				t.Fatal("an unfinished job returned no error")
 			}
-			if n := signed.Load(); n > solanaMaxSignedPolls {
-				t.Errorf("%d signed polls reached the gateway, want at most %d", n, solanaMaxSignedPolls)
+			log.assertSpread(t, fallbackTestBudget)
+			// A paid poll answered 502/503/504 also counts as a refusal
+			// (solanaMaxPaidPollRefusals), so the job may stop at the last
+			// payment instead of the deadline. Either way the payments were
+			// spread across the budget, not spent in its first moments.
+			if n := log.paid(); n < solanaMaxSignedPolls {
+				if elapsed := time.Since(start); elapsed < fallbackTestBudget*9/10 {
+					t.Errorf("gave up after %v and %d payments, before the %v budget", elapsed, n, fallbackTestBudget)
+				}
 			}
-			if ctx.Err() != nil {
-				t.Errorf("the job ran until the caller's deadline instead of stopping at the bound: %v", err)
-			}
-			if !strings.Contains(err.Error(), "may have settled") {
-				t.Errorf("err = %v; want the resume note, since payments were sent", err)
+			for _, want := range []string{"may have settled", "x-poll-signature", "blockrun-poll:v1:video:job-1:<unix seconds>"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("err does not contain %q: %v", want, err)
+				}
 			}
 		})
 	}

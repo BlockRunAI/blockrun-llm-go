@@ -44,6 +44,9 @@ type MusicClient struct {
 	// pollInterval is the wait between polls of a Solana async track.
 	// Defaults to musicPollInterval; overridable (mainly for tests).
 	pollInterval time.Duration
+	// pollBudget is the Solana poll budget. Defaults to musicPollBudget;
+	// overridable (mainly for tests).
+	pollBudget time.Duration
 }
 
 // MusicClientOption configures a MusicClient.
@@ -189,7 +192,7 @@ func (c *MusicClient) Generate(ctx context.Context, prompt string, opts *MusicGe
 			interval = musicPollInterval
 		}
 		respBytes, paid, err = c.solanaPaidMediaPost(ctx, "/v1/audio/generations", body,
-			pollKindAudio, "Music generation", musicPollBudget, interval)
+			pollKindAudio, "Music generation", budgetOr(c.pollBudget, musicPollBudget), interval)
 	} else {
 		// Base and the account rail: doRequestHeaders follows a slow track's 202.
 		respBytes, headers, err = c.doRequestHeaders(ctx, "/v1/audio/generations", body)

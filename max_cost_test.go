@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -114,6 +115,22 @@ func TestMaxCostPerCall_InvalidCapRefusesEverything(t *testing.T) {
 		var capErr *MaxCostExceededError
 		if _, err := bc.signPayment(&opt, "https://blockrun.ai/api/v1/x", "", nil, true); !errors.As(err, &capErr) {
 			t.Errorf("cap %v: err = %v; want every payment refused", usd, err)
+		}
+	}
+}
+
+func TestMaxCostExceededError_FormatsInvalidCaps(t *testing.T) {
+	for usd, want := range map[float64]string{
+		math.NaN(): "NaN (an invalid cap",
+		-1:         "-1 (a negative cap",
+		0.0009:     "$0.000900",
+	} {
+		msg := (&MaxCostExceededError{Amount: "1000", MaxCostUSD: usd}).Error()
+		if !strings.Contains(msg, want) || strings.Contains(msg, "$NaN") || strings.Contains(msg, "$-") {
+			t.Errorf("cap %v: %q", usd, msg)
+		}
+		if !strings.Contains(msg, "$0.001000") {
+			t.Errorf("cap %v: amount not shown in dollars: %q", usd, msg)
 		}
 	}
 }

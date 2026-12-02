@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,12 @@ type solGateway struct {
 	prHeader string
 	// serverBlockhash is the 402's extra.recentBlockhash (pinned to submit).
 	serverBlockhash string
+
+	// serverClock shifts the gateway's clock (its Date header) from the
+	// test's; zero leaves Date to net/http. unskewedSubmit keeps the paid
+	// POST's Date on the real clock, so only the polls reveal the skew.
+	serverClock    time.Duration
+	unskewedSubmit bool
 
 	mu         sync.Mutex
 	paidPOSTs  int
@@ -61,7 +68,24 @@ func urlPathEscape(s string) string {
 	return r.Replace(s)
 }
 
+// now is the gateway's clock.
+func (g *solGateway) now() time.Time { return time.Now().Add(g.serverClock) }
+
+// proofIsFresh is the gateway's stale-timestamp check: the proof must be
+// dated within ±300s of the gateway's clock.
+func (g *solGateway) proofIsFresh(r *http.Request) bool {
+	ts, err := strconv.ParseInt(r.Header.Get(pollHeaderTimestamp), 10, 64)
+	if err != nil {
+		return false
+	}
+	d := g.now().Unix() - ts
+	return d >= -300 && d <= 300
+}
+
 func (g *solGateway) handler(w http.ResponseWriter, r *http.Request) {
+	if g.serverClock != 0 && (r.Method == http.MethodGet || !g.unskewedSubmit) {
+		w.Header().Set("Date", g.now().UTC().Format(http.TimeFormat))
+	}
 	if r.Method == http.MethodGet {
 		g.mu.Lock()
 		g.polls = append(g.polls, r)
@@ -289,8 +313,12 @@ func TestMusicSolanaFailedAfter202IsChargedAndSaysSo(t *testing.T) {
 func TestMusicSolanaProofRefusedFallsBackToPayPerPoll(t *testing.T) {
 	logs := captureLog(t)
 	g := newSolGateway(t, "/api/v1/audio/generations", "aud_old")
+	var paid atomic.Int32
 	g.pollAnswer = func(n int, r *http.Request, w http.ResponseWriter) {
 		if r.Header.Get(pollHeaderSignature) != "" {
+			if r.Header.Get("PAYMENT-SIGNATURE") != "" {
+				t.Errorf("poll %d carried both a proof and a payment", n)
+			}
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "Job not found"})
 			return
@@ -298,7 +326,7 @@ func TestMusicSolanaProofRefusedFallsBackToPayPerPoll(t *testing.T) {
 		if r.Header.Get("PAYMENT-SIGNATURE") == "" {
 			t.Errorf("fallback poll %d carried neither a proof nor a payment", n)
 		}
-		if n < 4 {
+		if paid.Add(1) < 3 {
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": g.jobID, "status": "in_progress"})
 			return
@@ -307,22 +335,28 @@ func TestMusicSolanaProofRefusedFallsBackToPayPerPoll(t *testing.T) {
 	}
 	apiURL, rpcURL := g.start()
 	c := newSolMusicClient(t, apiURL, rpcURL)
+	c.pollBudget = fallbackTestBudget
 
 	if _, err := c.Generate(context.Background(), "old gateway", nil); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 	polls := g.pollRequests()
-	if len(polls) != 4 {
-		t.Fatalf("polls = %d, want 4 (1 refused proof + 3 paid)", len(polls))
-	}
 	if polls[0].Header.Get(pollHeaderSignature) == "" {
 		t.Errorf("first poll must try the ownership proof")
 	}
+	if paid.Load() != 3 {
+		t.Errorf("paid polls = %d, want 3", paid.Load())
+	}
+	proofsBetween := 0
 	for _, p := range polls[1:] {
-		if p.Header.Get(pollHeaderSignature) != "" {
-			t.Errorf("after the refusal, no further proof may be sent")
+		if sig := p.Header.Get("PAYMENT-SIGNATURE"); sig != "" {
+			assertFreshPollPayment(t, g, sig)
+		} else {
+			proofsBetween++
 		}
-		assertFreshPollPayment(t, g, p.Header.Get("PAYMENT-SIGNATURE"))
+	}
+	if proofsBetween == 0 {
+		t.Errorf("the proof was not retried between paid polls")
 	}
 	if n := strings.Count(logs.String(), "falling back to pay-per-poll"); n != 1 {
 		t.Errorf("fallback logged %d times, want once: %q", n, logs.String())
@@ -442,6 +476,7 @@ func TestImageSolanaPollsWithOwnershipProofNotPayment(t *testing.T) {
 func TestImageSolanaPaymentChallengeFallsBack(t *testing.T) {
 	logs := captureLog(t)
 	g := newSolGateway(t, "/api/v1/images/generations", "img_batch")
+	var paid atomic.Int32
 	g.pollAnswer = func(n int, r *http.Request, w http.ResponseWriter) {
 		if r.Header.Get(pollHeaderSignature) != "" {
 			w.Header().Set("payment-required", g.prHeader)
@@ -453,7 +488,7 @@ func TestImageSolanaPaymentChallengeFallsBack(t *testing.T) {
 			w.WriteHeader(http.StatusPaymentRequired)
 			return
 		}
-		if n < 3 {
+		if paid.Add(1) < 2 {
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": g.jobID, "status": "in_progress"})
 			return
@@ -465,6 +500,7 @@ func TestImageSolanaPaymentChallengeFallsBack(t *testing.T) {
 	}
 	apiURL, rpcURL := g.start()
 	c := newSolImageClient(t, apiURL, rpcURL)
+	c.pollBudget = fallbackTestBudget
 
 	resp, err := c.Generate(context.Background(), "batch", nil)
 	if err != nil {
@@ -473,8 +509,8 @@ func TestImageSolanaPaymentChallengeFallsBack(t *testing.T) {
 	if resp.Data[0].URL != "https://cdn.example.com/b.png" {
 		t.Fatalf("unexpected data: %+v", resp.Data)
 	}
-	if n := len(g.pollRequests()); n != 3 {
-		t.Errorf("polls = %d, want 3 (1 proof + 2 paid)", n)
+	if n := paid.Load(); n != 2 {
+		t.Errorf("paid polls = %d, want 2", n)
 	}
 	if n := strings.Count(logs.String(), "falling back to pay-per-poll"); n != 1 {
 		t.Errorf("fallback logged %d times, want once: %q", n, logs.String())
@@ -634,13 +670,14 @@ func TestMusicSolanaPaidButUnreadableSaysPaid(t *testing.T) {
 func TestImageSolanaProofRefusedFallsBackAndFailedSaysPaid(t *testing.T) {
 	logs := captureLog(t)
 	g := newSolGateway(t, "/api/v1/images/generations", "img_old")
+	var paid atomic.Int32
 	g.pollAnswer = func(n int, r *http.Request, w http.ResponseWriter) {
 		if r.Header.Get(pollHeaderSignature) != "" {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "Job not found"})
 			return
 		}
-		if n < 3 {
+		if paid.Add(1) < 2 {
 			w.WriteHeader(http.StatusAccepted)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": g.jobID, "status": "in_progress"})
 			return
@@ -649,16 +686,18 @@ func TestImageSolanaProofRefusedFallsBackAndFailedSaysPaid(t *testing.T) {
 	}
 	apiURL, rpcURL := g.start()
 	c := newSolImageClient(t, apiURL, rpcURL)
+	c.pollBudget = fallbackTestBudget
 	_, err := c.Generate(context.Background(), "x", nil)
 	if err == nil || !strings.Contains(err.Error(), "settled at submit") {
 		t.Fatalf("want a paid failure, got %v", err)
 	}
-	polls := g.pollRequests()
-	if len(polls) != 3 {
-		t.Fatalf("polls = %d, want 3 (1 refused proof + 2 paid)", len(polls))
+	if n := paid.Load(); n != 2 {
+		t.Fatalf("paid polls = %d, want 2", n)
 	}
-	for _, p := range polls[1:] {
-		assertFreshPollPayment(t, g, p.Header.Get("PAYMENT-SIGNATURE"))
+	for _, p := range g.pollRequests() {
+		if sig := p.Header.Get("PAYMENT-SIGNATURE"); sig != "" {
+			assertFreshPollPayment(t, g, sig)
+		}
 	}
 	if n := strings.Count(logs.String(), "falling back to pay-per-poll"); n != 1 {
 		t.Errorf("fallback logged %d times, want once", n)

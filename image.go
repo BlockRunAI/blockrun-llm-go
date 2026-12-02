@@ -53,6 +53,9 @@ type ImageClient struct {
 	// pollInterval is the wait between poll attempts on the async path.
 	// Defaults to imagePollInterval; overridable (mainly for tests).
 	pollInterval time.Duration
+	// pollBudget is the Solana poll budget. Defaults to imagePollBudget;
+	// overridable (mainly for tests).
+	pollBudget time.Duration
 }
 
 // ImageClientOption is a function that configures an ImageClient.
@@ -421,7 +424,7 @@ func (c *ImageClient) pollImageJob(
 	// polled with the wallet's ownership proof, never a payment.
 	if pay != nil && c.isSolana() {
 		body, header, note, err := c.followSolanaPaidSubmit(ctx, pollKindImage, "Image generation",
-			endpoint, submitBody, submitStatus, pay, imagePollBudget, c.pollInterval)
+			endpoint, submitBody, submitStatus, pay, budgetOr(c.pollBudget, imagePollBudget), c.pollInterval)
 		if err != nil {
 			return nil, err
 		}

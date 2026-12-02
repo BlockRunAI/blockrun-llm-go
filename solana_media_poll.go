@@ -63,13 +63,20 @@ func (j *solanaPaidJob) paidNote() string {
 // reaches completed or failed, and returns the completed poll's body and
 // headers. The caller has already booked the cost.
 //
-// Each poll carries a fresh ownership proof and no payment. If the gateway
-// refuses the proof (404, which is also "no such job") or answers it with a
-// plain 402 challenge (a gateway that predates poll proofs, or a batch-billed
-// image), the rest of this job is polled the old way — a signed payment on
-// each poll, which the gateway verifies against the job's payer and does not
-// charge again (the submit already settled). That switch is logged once and never reversed.
-// At most solanaMaxSignedPolls such payments are signed per job.
+// Each poll carries a fresh ownership proof and no payment, dated on the
+// gateway's clock (pollClock). If the gateway refuses the proof (404, which is
+// also "no such job") or answers it with a plain 402 challenge (a gateway that
+// predates poll proofs, or a batch-billed image), the job is polled the old
+// way too: a signed payment on the poll, which an honest gateway verifies
+// against the job's payer and does not charge again (the submit already
+// settled). The first refusal is logged once.
+//
+// Each of those payments is still a complete transfer that could be settled,
+// so at most solanaMaxSignedPolls are signed per job, spread across the budget
+// (solanaPaidPollSpacing) rather than spent in the first seconds. Between them
+// the free proof is tried again, and a proof that is accepted again ends the
+// paid polling. Once the payments are used up only proofs are sent; a job that
+// does not finish by the deadline fails with the steps to resume it by hand.
 //
 // 202 (queued / in_progress) and 503/504 mean "not yet" and are retried, as is
 // a poll that got no answer at all: a proof poll costs nothing, and giving up
@@ -81,8 +88,6 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 	}
 	jobID := pollJobID(job.pollURL, job.id)
 
-	proofPolls := true
-
 	lastStatus := job.status
 	if lastStatus == "" {
 		lastStatus = "queued"
@@ -90,10 +95,33 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 	deadline := time.Now().Add(job.budget)
 	wait := job.interval
 	transportErrors := 0
+
+	// clock dates the proofs on the gateway's clock, starting from the paid
+	// submit's own Date header.
+	var clock pollClock
+	if job.pay != nil {
+		clock.observe(job.pay.submitHeader)
+	}
+	// proofRefused is whether the last proof sent was refused. While it is,
+	// a poll may pay (within the bound below); a proof that is accepted again
+	// clears it.
+	proofRefused := false
+	loggedFallback := false
 	// signedPolls counts the payments signed on fallback polls. The submit
-	// already settled, so each one is pure exposure: bounded, and counted when
-	// it is signed, whatever answer it later gets.
+	// already settled, so each one is pure exposure: bounded, spaced, and
+	// counted when it is signed, whatever answer it later gets.
 	signedPolls := 0
+	spacing := solanaPaidPollSpacing(job.budget, job.interval)
+	var nextPaidAt time.Time
+	canPay := func() bool {
+		return proofRefused && signedPolls < solanaMaxSignedPolls && !time.Now().Before(nextPaidAt)
+	}
+	steps := func() string {
+		if !proofRefused {
+			return job.paidNote()
+		}
+		return job.paidNote() + " " + pollProofResumeSteps(job.kind, jobID, job.pollURL)
+	}
 
 	for time.Now().Before(deadline) {
 		if wait > 0 {
@@ -102,7 +130,7 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 			}
 			select {
 			case <-ctx.Done():
-				return nil, nil, fmt.Errorf("%s polling stopped: %w. %s", job.label, ctx.Err(), job.paidNote())
+				return nil, nil, fmt.Errorf("%s polling stopped: %w. %s", job.label, ctx.Err(), steps())
 			case <-time.After(wait):
 			}
 		}
@@ -112,48 +140,45 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create poll request: %w", err)
 		}
-		if proofPolls {
-			for k, v := range pollAuthHeaders(priv, job.kind, jobID, time.Now()) {
+		paidPoll := canPay()
+		if !paidPoll {
+			for k, v := range pollAuthHeaders(priv, job.kind, jobID, clock.now()) {
 				req.Header.Set(k, v)
 			}
 		} else {
 			if job.pay == nil {
 				return nil, nil, &APIError{
 					StatusCode: http.StatusPaymentRequired,
-					Message:    fmt.Sprintf("%s poll was refused and there is no payment to poll with. %s", job.label, job.paidNote()),
+					Message:    fmt.Sprintf("%s poll was refused and there is no payment to poll with. %s", job.label, steps()),
 				}
 			}
-			// A fresh signature (and blockhash) for every poll: the submit's
-			// transaction has already landed, and a blockhash dies in ~60-90s.
-			// An honest gateway only verifies it to learn the payer; it settled
-			// at the POST and does not charge a poll. But every one of these is
-			// a full transfer that could be settled, so only a few are signed.
-			if signedPolls >= solanaMaxSignedPolls {
-				return nil, nil, &PaymentError{Message: fmt.Sprintf(
-					"%s: the gateway refused the poll-ownership proof and %d paid polls did not finish the job (last status: %s); no more payments are signed for it. %s",
-					job.label, signedPolls, lastStatus, job.paidNote(),
-				)}
-			}
+			// A fresh signature (and blockhash) for every paid poll: the
+			// submit's transaction has already landed, and a blockhash dies in
+			// ~60-90s. An honest gateway only verifies it to learn the payer;
+			// it settled at the POST and does not charge a poll. But every one
+			// of these is a full transfer that could be settled, which is why
+			// canPay bounds and spaces them.
 			sig, err := bc.signPayment(job.pay.option, job.pay.resourceURL, job.pay.description, job.pay.extensions, false)
 			if err != nil {
 				transportErrors++
 				if transportErrors >= solanaMaxPollTransportErrors {
-					return nil, nil, fmt.Errorf("%s poll could not be signed %d times in a row: %w. %s", job.label, transportErrors, err, job.paidNote())
+					return nil, nil, fmt.Errorf("%s poll could not be signed %d times in a row: %w. %s", job.label, transportErrors, err, steps())
 				}
 				continue
 			}
 			signedPolls++
+			nextPaidAt = time.Now().Add(spacing)
 			req.Header.Set("PAYMENT-SIGNATURE", sig)
 		}
 
 		resp, err := bc.httpClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, nil, fmt.Errorf("%s polling stopped: %w. %s", job.label, ctx.Err(), job.paidNote())
+				return nil, nil, fmt.Errorf("%s polling stopped: %w. %s", job.label, ctx.Err(), steps())
 			}
 			transportErrors++
 			if transportErrors >= solanaMaxPollTransportErrors {
-				return nil, nil, fmt.Errorf("%s poll failed %d times in a row: %w. %s", job.label, transportErrors, err, job.paidNote())
+				return nil, nil, fmt.Errorf("%s poll failed %d times in a row: %w. %s", job.label, transportErrors, err, steps())
 			}
 			continue
 		}
@@ -163,7 +188,7 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 			// An answer cut off mid-body is as unknown as no answer.
 			transportErrors++
 			if transportErrors >= solanaMaxPollTransportErrors {
-				return nil, nil, fmt.Errorf("%s poll failed %d times in a row: %w. %s", job.label, transportErrors, readErr, job.paidNote())
+				return nil, nil, fmt.Errorf("%s poll failed %d times in a row: %w. %s", job.label, transportErrors, readErr, steps())
 			}
 			continue
 		}
@@ -174,19 +199,32 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 			transportErrors = 0
 		}
 
-		if proofPolls {
-			switch resp.StatusCode {
-			case http.StatusNotFound:
-				proofPolls = false
-				wait = 0
-				log.Printf("blockrun: %s job %s: the gateway refused the poll-ownership proof (HTTP 404); falling back to pay-per-poll for this job", job.kind, job.id)
-				continue
-			case http.StatusPaymentRequired:
-				proofPolls = false
-				wait = 0
-				log.Printf("blockrun: %s job %s: the gateway answered the poll-ownership proof with a payment challenge (an older gateway, or a batch-billed job); falling back to pay-per-poll for this job", job.kind, job.id)
+		clockMoved := clock.observe(resp.Header)
+		if !paidPoll {
+			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusPaymentRequired {
+				if clockMoved {
+					// The refusal's Date shows this machine's clock is off: the
+					// proof was stale, not wrong. Re-sign it on the corrected
+					// clock before paying for anything.
+					wait = 0
+					continue
+				}
+				proofRefused = true
+				if !loggedFallback {
+					loggedFallback = true
+					if resp.StatusCode == http.StatusNotFound {
+						log.Printf("blockrun: %s job %s: the gateway refused the poll-ownership proof (HTTP 404); falling back to pay-per-poll for this job (at most %d payments, the proof is retried between them)", job.kind, job.id, solanaMaxSignedPolls)
+					} else {
+						log.Printf("blockrun: %s job %s: the gateway answered the poll-ownership proof with a payment challenge (an older gateway, or a batch-billed job); falling back to pay-per-poll for this job (at most %d payments, the proof is retried between them)", job.kind, job.id, solanaMaxSignedPolls)
+					}
+				}
+				if canPay() {
+					wait = 0
+				}
 				continue
 			}
+			// The proof was answered: no payment is needed from here on.
+			proofRefused = false
 		}
 
 		var data map[string]any
@@ -216,7 +254,7 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 			if transportErrors >= solanaMaxPollTransportErrors {
 				return nil, nil, &APIError{
 					StatusCode: resp.StatusCode,
-					Message:    fmt.Sprintf("Poll failed %d times in a row: %s. %s", transportErrors, strings.TrimSpace(string(body)), job.paidNote()),
+					Message:    fmt.Sprintf("Poll failed %d times in a row: %s. %s", transportErrors, strings.TrimSpace(string(body)), steps()),
 				}
 			}
 			wait = pollRetryAfter(resp.Header, job.interval)
@@ -232,17 +270,21 @@ func (bc *baseClient) pollSolanaPaidJob(ctx context.Context, job *solanaPaidJob)
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			return nil, nil, &APIError{
 				StatusCode: resp.StatusCode,
-				Message:    fmt.Sprintf("Poll failed: %s. %s", string(body), job.paidNote()),
+				Message:    fmt.Sprintf("Poll failed: %s. %s", string(body), steps()),
 			}
 		}
 		// A 2xx that is neither pending, failed nor completed: keep polling.
 	}
 
+	refused := ""
+	if proofRefused {
+		refused = fmt.Sprintf("; the gateway refused the poll-ownership proof, and %d of at most %d paid polls were sent", signedPolls, solanaMaxSignedPolls)
+	}
 	return nil, nil, &APIError{
 		StatusCode: http.StatusGatewayTimeout,
 		Message: fmt.Sprintf(
-			"%s did not complete within %.0fs (last status: %s). %s",
-			job.label, job.budget.Seconds(), lastStatus, job.paidNote(),
+			"%s did not complete within %.0fs (last status: %s%s). %s",
+			job.label, job.budget.Seconds(), lastStatus, refused, steps(),
 		),
 	}
 }
@@ -458,6 +500,26 @@ const solanaMaxPaidPollRefusals = 4
 // 3s). Past the bound the job stops and the error says how to resume it.
 const solanaMaxSignedPolls = solanaMaxPaidPollRefusals
 
+// budgetOr is budget, or def when budget is unset.
+func budgetOr(budget, def time.Duration) time.Duration {
+	if budget <= 0 {
+		return def
+	}
+	return budget
+}
+
+// solanaPaidPollSpacing is the least time between two signed fallback polls of
+// one job: its budget shared out over solanaMaxSignedPolls, and never less than
+// the poll interval. Spending the bound in the first seconds would abandon an
+// honest job that simply takes longer than a few polls.
+func solanaPaidPollSpacing(budget, interval time.Duration) time.Duration {
+	spacing := budget / solanaMaxSignedPolls
+	if spacing < interval {
+		spacing = interval
+	}
+	return spacing
+}
+
 // followSolanaVideoJob follows a Solana video job. The submit only verified the
 // payment, so nothing is charged until the job finishes, and a failed job is
 // never charged.
@@ -470,9 +532,13 @@ const solanaMaxSignedPolls = solanaMaxPaidPollRefusals
 // charge again, while a proof poll answers 503.
 //
 // A gateway that refuses the proof (video answers 400, its "no such job") or
-// challenges a job that is not finished gets the old flow for the rest of this
-// job: an unpaid GET for a fresh challenge, then a payment the gateway only
-// verifies until the job completes.
+// challenges a job that is not finished gets the old flow too: an unpaid GET
+// for a fresh challenge, then a payment the gateway only verifies until the job
+// completes. Those payments are bounded and spread across the budget like the
+// image and music fallback (solanaPaidPollSpacing), the proof is retried
+// between them on the gateway's clock (pollClock), and a proof that is accepted
+// again ends the paid polling. Every payment signed for the job, the one that
+// pays for the finished clip included, counts toward solanaMaxSignedPolls.
 func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string, submitBody []byte, submitStatus int, pay *imagePayment) (*VideoResponse, error) {
 	var submitted struct {
 		ID      string `json:"id"`
@@ -504,7 +570,20 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 		interval = videoPollInterval
 	}
 
-	proofPolls := true
+	budget := budgetOr(c.pollBudget, videoPollBudget)
+
+	// clock dates the proofs on the gateway's clock, starting from the
+	// submit's own Date header.
+	var clock pollClock
+	if pay != nil {
+		clock.observe(pay.submitHeader)
+	}
+	// proofRefused is whether the last proof sent was refused; while it is, a
+	// poll may take the old paying flow, within the bound and spacing below.
+	proofRefused := false
+	loggedFallback := false
+	spacing := solanaPaidPollSpacing(budget, interval)
+	var nextPaidAt time.Time
 	wait := interval
 	failures := 0
 	refusalsLeft := solanaMaxPaidPollRefusals
@@ -516,11 +595,19 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 	// paidAmount is the amount last signed for this job; "" until one is sent.
 	paidAmount := ""
 
+	legacySlot := func() bool {
+		return proofRefused && signedPolls < solanaMaxSignedPolls && !time.Now().Before(nextPaidAt)
+	}
 	resumeNote := func() string {
-		if paidAmount == "" {
-			return "No payment was taken."
+		note := "No payment was taken."
+		if paidAmount != "" {
+			note = fmt.Sprintf("A payment was sent and may have settled: resume by polling %s with the same wallet before submitting again.", pollURL)
 		}
-		return fmt.Sprintf("A payment was sent and may have settled: resume by polling %s with the same wallet before submitting again.", pollURL)
+		if proofRefused || signedPolls >= solanaMaxSignedPolls {
+			note += " " + pollProofResumeSteps(pollKindVideo, jobID, pollURL) +
+				" When the clip is ready that GET answers 402: pay it once, from the same wallet, to receive it."
+		}
+		return note
 	}
 	get := func(sign func(*http.Request)) (*http.Response, []byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
@@ -553,7 +640,7 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 		return &APIError{StatusCode: resp.StatusCode, Message: fmt.Sprintf("Upstream generation failed%s: %s", note, string(body))}
 	}
 
-	deadline := time.Now().Add(videoPollBudget)
+	deadline := time.Now().Add(budget)
 	for time.Now().Before(deadline) {
 		if wait > 0 {
 			if remaining := time.Until(deadline); wait > remaining {
@@ -571,9 +658,12 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 		var challengeHeader http.Header
 		var challengeBody []byte
 
+		// legacy is the old flow: an unpaid GET for a fresh challenge, then a
+		// paid poll. Otherwise the poll carries the free ownership proof.
+		legacy := legacySlot()
 		resp, body, err := get(func(req *http.Request) {
-			if proofPolls {
-				for k, v := range pollAuthHeaders(priv, pollKindVideo, jobID, time.Now()) {
+			if !legacy {
+				for k, v := range pollAuthHeaders(priv, pollKindVideo, jobID, clock.now()) {
 					req.Header.Set(k, v)
 				}
 			}
@@ -592,6 +682,8 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 			failures = 0
 		}
 
+		clockMoved := clock.observe(resp.Header)
+
 		var data struct {
 			Status string `json:"status"`
 			Error  any    `json:"error"`
@@ -600,23 +692,39 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 		if data.Status != "" {
 			lastStatus = data.Status
 		}
+		// A proof poll is refused with 400 (video's "no such job"), or with a
+		// challenge for a job that is not finished.
+		refused := !legacy && (resp.StatusCode == http.StatusBadRequest ||
+			(resp.StatusCode == http.StatusPaymentRequired && data.Status != "completed"))
+		if !legacy && !refused {
+			proofRefused = false
+		}
 
 		switch {
 		case lastStatus == "failed":
 			return nil, failed(resp, body)
-		case resp.StatusCode == http.StatusPaymentRequired:
-			if proofPolls && data.Status != "completed" {
-				proofPolls = false
+		case refused:
+			if clockMoved {
+				// The refusal's Date shows this machine's clock is off: re-sign
+				// the proof on the corrected clock before paying for anything.
 				wait = 0
-				log.Printf("blockrun: video job %s: the gateway answered the poll-ownership proof with a payment challenge; falling back to pay-per-poll for this job", submitted.ID)
 				continue
 			}
-			challengeHeader, challengeBody = resp.Header, body
-		case proofPolls && resp.StatusCode == http.StatusBadRequest:
-			proofPolls = false
-			wait = 0
-			log.Printf("blockrun: video job %s: the gateway refused the poll-ownership proof (HTTP 400); falling back to pay-per-poll for this job", submitted.ID)
+			proofRefused = true
+			if !loggedFallback {
+				loggedFallback = true
+				how := "refused the poll-ownership proof (HTTP 400)"
+				if resp.StatusCode == http.StatusPaymentRequired {
+					how = "answered the poll-ownership proof with a payment challenge"
+				}
+				log.Printf("blockrun: video job %s: the gateway %s; falling back to pay-per-poll for this job (at most %d payments, the proof is retried between them)", submitted.ID, how, solanaMaxSignedPolls)
+			}
+			if legacySlot() {
+				wait = 0
+			}
 			continue
+		case resp.StatusCode == http.StatusPaymentRequired:
+			challengeHeader, challengeBody = resp.Header, body
 		case resp.StatusCode == http.StatusOK && lastStatus == "completed":
 			return deliver(resp, body)
 		case resp.StatusCode == http.StatusAccepted || isPollNotYet(resp.StatusCode):
@@ -647,6 +755,11 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 			return nil, &PaymentError{Message: fmt.Sprintf("Failed to pay for the finished video: %v. %s", err, resumeNote())}
 		}
 		signedPolls++
+		if legacy {
+			// A payment on the old flow may only be verified, not charged, so
+			// the next one waits its turn in the budget.
+			nextPaidAt = time.Now().Add(spacing)
+		}
 		paidAmount = option.Amount
 
 		paidResp, paidBody, err := get(func(req *http.Request) { req.Header.Set("PAYMENT-SIGNATURE", payload) })
@@ -704,7 +817,7 @@ func (c *VideoClient) followSolanaVideoJob(ctx context.Context, endpoint string,
 
 	return nil, &APIError{
 		StatusCode: http.StatusGatewayTimeout,
-		Message:    fmt.Sprintf("Video generation did not complete within %.0fs (last status: %s). %s", videoPollBudget.Seconds(), lastStatus, resumeNote()),
+		Message:    fmt.Sprintf("Video generation did not complete within %.0fs (last status: %s). %s", budget.Seconds(), lastStatus, resumeNote()),
 	}
 }
 
