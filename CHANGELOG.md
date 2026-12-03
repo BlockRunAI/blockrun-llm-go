@@ -4,6 +4,17 @@ All notable changes to blockrun-llm-go will be documented in this file.
 
 ## Unreleased
 
+## 0.25.2
+
+### Fixed: streams survive long SSE lines and `data:` without a space
+
+`ChatCompletionStream` used `bufio.Scanner`'s 64 KiB line limit, so one large
+chunk (a long answer or tool-call arguments) ended the stream with
+`bufio.Scanner: token too long`. It now reads lines up to 4 MiB, on both the
+first response and the post-payment retry. Lines framed `data:{...}` (no
+space, valid SSE) were skipped and `data:[DONE]` was not recognised; both are
+read now. Thanks to @Tyagiquamar (#56).
+
 ## 0.25.1
 
 Reported in an outside threat model (source review).
