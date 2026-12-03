@@ -33,6 +33,16 @@ type ChunkDelta struct {
 	Content string `json:"content,omitempty"`
 }
 
+// maxSSELineBytes bounds a single SSE data line. Tool-call arguments and
+// generated text can exceed bufio.Scanner's 64 KiB default.
+const maxSSELineBytes = 4 * 1024 * 1024
+
+func newSSEScanner(r io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), maxSSELineBytes)
+	return scanner
+}
+
 // Stream reads SSE chunks from an active connection.
 type Stream struct {
 	scanner *bufio.Scanner
@@ -54,12 +64,12 @@ func (s *Stream) Next() (*ChatCompletionChunk, error) {
 			continue
 		}
 
-		// Skip lines that don't start with "data: "
-		if !strings.HasPrefix(line, "data: ") {
+		// SSE allows the value to follow the colon with or without one space.
+		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
 
-		data := strings.TrimPrefix(line, "data: ")
+		data := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
 
 		// Check for stream termination
 		if data == "[DONE]" {
@@ -154,7 +164,7 @@ func (c *LLMClient) ChatCompletionStream(ctx context.Context, model string, mess
 	}
 
 	return &Stream{
-		scanner: bufio.NewScanner(resp.Body),
+		scanner: newSSEScanner(resp.Body),
 		body:    resp.Body,
 	}, nil
 }
@@ -225,7 +235,7 @@ func (c *LLMClient) handleStreamPaymentAndRetry(ctx context.Context, url string,
 	c.recordPaidCall(retryResp.Header, paymentOption.Amount, strings.TrimPrefix(url, c.apiURL))
 
 	return &Stream{
-		scanner: bufio.NewScanner(retryResp.Body),
+		scanner: newSSEScanner(retryResp.Body),
 		body:    retryResp.Body,
 	}, nil
 }
