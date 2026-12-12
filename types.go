@@ -413,6 +413,23 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("BlockRun API error (status %d): %s", e.StatusCode, e.Message)
 }
 
+// StreamError is a gateway failure that arrived after HTTP 200.
+// The stream status cannot change, so the gateway sends one SSE frame
+// (an OpenAI error object, model "error", or both) and then [DONE].
+type StreamError struct {
+	StatusCode int
+	Message    string
+	Code       string
+	ErrorType  string
+}
+
+func (e *StreamError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("BlockRun stream error (status %d, code %s): %s", e.StatusCode, e.Code, e.Message)
+	}
+	return fmt.Sprintf("BlockRun stream error (status %d): %s", e.StatusCode, e.Message)
+}
+
 // PaymentError represents an error during payment processing.
 type PaymentError struct {
 	Message string

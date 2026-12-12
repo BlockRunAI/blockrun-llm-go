@@ -29,8 +29,19 @@ type ChunkChoice struct {
 
 // ChunkDelta represents the incremental content in a streaming chunk.
 type ChunkDelta struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
+	Role      string          `json:"role,omitempty"`
+	Content   string          `json:"content,omitempty"`
+	ToolCalls []ChunkToolCall `json:"tool_calls,omitempty"`
+}
+
+// ChunkToolCall is one incremental tool call inside a streaming delta.
+// Index is the call's position. Later deltas may carry only Index and a
+// fragment of Function.Arguments.
+type ChunkToolCall struct {
+	Index    int               `json:"index"`
+	ID       string            `json:"id,omitempty"`
+	Type     string            `json:"type,omitempty"`
+	Function *ToolCallFunction `json:"function,omitempty"`
 }
 
 // maxSSELineBytes bounds a single SSE data line. Tool-call arguments and
@@ -50,7 +61,8 @@ type Stream struct {
 	done    bool
 }
 
-// Next returns the next chunk. Returns nil, nil when the stream is complete.
+// Next returns the next chunk. It returns nil, nil when the stream is complete.
+// A gateway failure frame is returned as *StreamError and ends the stream.
 func (s *Stream) Next() (*ChatCompletionChunk, error) {
 	if s.done {
 		return nil, nil
@@ -77,13 +89,21 @@ func (s *Stream) Next() (*ChatCompletionChunk, error) {
 			return nil, nil
 		}
 
-		// Unmarshal the JSON chunk
-		var chunk ChatCompletionChunk
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		// Unmarshal the JSON chunk. error is read separately so a failure
+		// frame is not returned as assistant content.
+		var parsed struct {
+			ChatCompletionChunk
+			Error json.RawMessage `json:"error,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(data), &parsed); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal chunk: %w", err)
 		}
+		if failure := streamFailure(&parsed.ChatCompletionChunk, parsed.Error); failure != nil {
+			s.done = true
+			return nil, failure
+		}
 
-		return &chunk, nil
+		return &parsed.ChatCompletionChunk, nil
 	}
 
 	if err := s.scanner.Err(); err != nil {
@@ -93,6 +113,77 @@ func (s *Stream) Next() (*ChatCompletionChunk, error) {
 	// Scanner exhausted without [DONE]
 	s.done = true
 	return nil, nil
+}
+
+// streamFailure reports a gateway failure frame. A model is never named
+// "error", and an OpenAI error object is never a successful chunk. The
+// "[Error:" text on its own is not a marker: a model may write it.
+func streamFailure(chunk *ChatCompletionChunk, rawErr json.RawMessage) *StreamError {
+	if msg, code, errorType, ok := decodeStreamError(rawErr, chunk); ok {
+		return &StreamError{
+			StatusCode: http.StatusOK,
+			Message:    msg,
+			Code:       code,
+			ErrorType:  errorType,
+		}
+	}
+	if chunk.Model == "error" {
+		msg := failureFrameText(chunk)
+		if msg == "" {
+			msg = "The stream failed"
+		}
+		return &StreamError{StatusCode: http.StatusOK, Message: msg}
+	}
+	return nil
+}
+
+func decodeStreamError(rawErr json.RawMessage, chunk *ChatCompletionChunk) (message, code, errorType string, ok bool) {
+	trimmed := bytes.TrimSpace(rawErr)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", "", "", false
+	}
+	if trimmed[0] == '"' {
+		var msg string
+		if err := json.Unmarshal(trimmed, &msg); err != nil {
+			return "", "", "", false
+		}
+		msg = strings.TrimSpace(msg)
+		if msg == "" {
+			return "", "", "", false
+		}
+		return msg, "", "", true
+	}
+	if trimmed[0] != '{' {
+		return "", "", "", false
+	}
+	var body struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+	}
+	if err := json.Unmarshal(trimmed, &body); err != nil {
+		return "", "", "", false
+	}
+	msg := strings.TrimSpace(body.Message)
+	if msg == "" {
+		msg = failureFrameText(chunk)
+	}
+	if msg == "" {
+		msg = "The stream failed"
+	}
+	return msg, body.Code, body.Type, true
+}
+
+func failureFrameText(chunk *ChatCompletionChunk) string {
+	if chunk == nil || len(chunk.Choices) == 0 {
+		return ""
+	}
+	text := strings.TrimSpace(chunk.Choices[0].Delta.Content)
+	const prefix = "[Error:"
+	if strings.HasPrefix(text, prefix) && strings.HasSuffix(text, "]") {
+		text = strings.TrimSpace(text[len(prefix) : len(text)-1])
+	}
+	return text
 }
 
 // Close closes the underlying connection.
