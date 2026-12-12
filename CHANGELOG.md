@@ -4,6 +4,18 @@ All notable changes to blockrun-llm-go will be documented in this file.
 
 ## Unreleased
 
+### Fixed: streaming tool calls and gateway failure frames
+
+`ChunkDelta` dropped `tool_calls`, so a streaming agent could see
+`finish_reason: tool_calls` and still have no function name or arguments.
+Deltas are kept, including `index`, so later argument fragments can be
+assembled.
+
+A gateway failure after HTTP 200 (an OpenAI `error` object, `model: "error"`,
+or both) was returned as assistant text, including `settlement_failed`.
+`Stream.Next` now returns `*StreamError` and stops the stream. Text that
+merely contains `[Error:` from a real model is left unchanged.
+
 ## 0.25.2
 
 ### Fixed: streams survive long SSE lines and `data:` without a space

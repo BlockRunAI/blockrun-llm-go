@@ -364,3 +364,136 @@ func TestChatCompletionStreamDataWithoutSpace(t *testing.T) {
 		t.Fatalf("Expected stream end at data:[DONE], got chunk=%+v err=%v", end, err)
 	}
 }
+
+func TestChatCompletionStreamToolCallDelta(t *testing.T) {
+	frames := []string{
+		`data: {"id":"c1","object":"chat.completion.chunk","model":"openai/gpt-5.2","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"get_weather","arguments":""}}]}}]}`,
+		`data: {"id":"c1","object":"chat.completion.chunk","model":"openai/gpt-5.2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":"}}]}}]}`,
+		`data: {"id":"c1","object":"chat.completion.chunk","model":"openai/gpt-5.2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Paris\"}"}}]}}]}`,
+		`data: {"id":"c1","object":"chat.completion.chunk","model":"openai/gpt-5.2","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		`data: [DONE]`,
+	}
+	stream := openTestStream(t, strings.Join(frames, "\n\n")+"\n")
+	defer stream.Close()
+
+	var args string
+	var sawName bool
+	for {
+		chunk, err := stream.Next()
+		if err != nil {
+			t.Fatalf("Next: %v", err)
+		}
+		if chunk == nil {
+			break
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		choice := chunk.Choices[0]
+		if choice.FinishReason == "tool_calls" && len(choice.Delta.ToolCalls) != 0 {
+			t.Fatalf("finish frame should not invent tool calls: %+v", choice.Delta.ToolCalls)
+		}
+		for _, call := range choice.Delta.ToolCalls {
+			if call.Index != 0 {
+				t.Fatalf("tool call index = %d, want 0", call.Index)
+			}
+			if call.ID == "call_1" {
+				sawName = call.Function != nil && call.Function.Name == "get_weather"
+			}
+			if call.Function != nil {
+				args += call.Function.Arguments
+			}
+		}
+	}
+	if !sawName {
+		t.Fatal("streaming tool call name was dropped")
+	}
+	if args != `{"city":"Paris"}` {
+		t.Fatalf("assembled arguments = %q", args)
+	}
+}
+
+func TestChatCompletionStreamGatewayErrorFrame(t *testing.T) {
+	const solMessage = "The upstream provider failed before completing the response."
+	sol := `data: {"id":"error-1","object":"chat.completion.chunk","created":1764720000,"model":"error","error":{"message":"` + solMessage + `","type":"server_error","param":null,"code":"upstream_error"},"choices":[{"index":0,"delta":{"content":"\n\n[Error: ` + solMessage + ` (code: upstream_error)]"},"finish_reason":"stop"}]}`
+	legacy := `data: {"id":"error-1","object":"chat.completion.chunk","created":1764720000,"model":"error","choices":[{"index":0,"delta":{"content":"\n\n[Error: stream stalled: no token for 120s]"},"finish_reason":"stop"}]}`
+	settle := `data: {"id":"error-1","object":"chat.completion.chunk","model":"error","error":{"message":"Payment settlement failed; nothing was charged.","type":"payment_error","code":"settlement_failed"},"choices":[{"index":0,"delta":{"content":"\n\n[Error: Payment settlement failed; nothing was charged.]"},"finish_reason":"stop"}]}`
+
+	t.Run("solana error object", func(t *testing.T) {
+		stream := openTestStream(t, sol+"\n\ndata: [DONE]\n")
+		defer stream.Close()
+		chunk, err := stream.Next()
+		if chunk != nil {
+			t.Fatalf("failure frame returned as content: %+v", chunk.Choices)
+		}
+		failure, ok := err.(*StreamError)
+		if !ok {
+			t.Fatalf("got %T (%v), want *StreamError", err, err)
+		}
+		if failure.StatusCode != http.StatusOK || failure.Code != "upstream_error" || failure.ErrorType != "server_error" || failure.Message != solMessage {
+			t.Fatalf("unexpected stream error: %+v", failure)
+		}
+	})
+
+	t.Run("legacy model error", func(t *testing.T) {
+		stream := openTestStream(t, legacy+"\n\ndata: [DONE]\n")
+		defer stream.Close()
+		chunk, err := stream.Next()
+		if chunk != nil {
+			t.Fatalf("legacy failure returned as content %q", chunk.Choices[0].Delta.Content)
+		}
+		failure, ok := err.(*StreamError)
+		if !ok {
+			t.Fatalf("got %T (%v), want *StreamError", err, err)
+		}
+		if failure.Message != "stream stalled: no token for 120s" {
+			t.Fatalf("message = %q", failure.Message)
+		}
+	})
+
+	t.Run("settlement failed", func(t *testing.T) {
+		stream := openTestStream(t, settle+"\n\ndata: [DONE]\n")
+		defer stream.Close()
+		_, err := stream.Next()
+		failure, ok := err.(*StreamError)
+		if !ok {
+			t.Fatalf("got %T (%v), want *StreamError", err, err)
+		}
+		if failure.Code != "settlement_failed" {
+			t.Fatalf("code = %q", failure.Code)
+		}
+	})
+}
+
+func TestChatCompletionStreamModelMayWriteErrorText(t *testing.T) {
+	body := "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"[Error: not a gateway failure]\"}}]}\n\ndata: [DONE]\n"
+	stream := openTestStream(t, body)
+	defer stream.Close()
+	chunk, err := stream.Next()
+	if err != nil {
+		t.Fatalf("model text was treated as a gateway failure: %v", err)
+	}
+	if chunk == nil || chunk.Choices[0].Delta.Content != "[Error: not a gateway failure]" {
+		t.Fatalf("chunk = %+v", chunk)
+	}
+}
+
+func openTestStream(t *testing.T, body string) *Stream {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(server.Close)
+
+	client, err := NewLLMClient(testPrivateKey, WithAPIURL(server.URL))
+	if err != nil {
+		t.Fatalf("Failed to create client: %v", err)
+	}
+	stream, err := client.ChatCompletionStream(context.Background(), "gpt-4o", []ChatMessage{{Role: "user", Content: "test"}}, nil)
+	if err != nil {
+		t.Fatalf("Failed to create stream: %v", err)
+	}
+	return stream
+}
