@@ -73,6 +73,9 @@ type SmartChatOptions struct {
 	Temperature    float64
 	RoutingProfile RoutingProfile
 	// ReasoningEffort is sent as reasoning_effort; see ChatCompletionOptions.
+	// When the routed model rejects the value, the nearest accepted one is
+	// sent instead (premium/MEDIUM, openai/gpt-6.3-astra: none and minimal
+	// become low, max becomes xhigh).
 	ReasoningEffort ReasoningEffort
 }
 
@@ -88,7 +91,7 @@ type SmartChatOptions struct {
 // deepseek/deepseek-reasoner are compatibility ids for DeepSeek V4.1 Flash.
 // deepseek-chat is the same model as the canonical deepseek/deepseek-v4.1-flash
 // (non-thinking), and deepseek-reasoner is that model with thinking on. Both
-// cost $0.14/$0.28 with a 1M context. The table keeps the compatibility ids,
+// cost $0.093/$0.186 (promotional, since 2026-12-07) with a 1M context. The table keeps the compatibility ids,
 // matching router-core's chains; the reasoner has no canonical thinking-mode
 // id. deepseek/deepseek-v4-pro ($1.32/$3.96) is the flagship.
 //
@@ -150,6 +153,31 @@ type SmartChatOptions struct {
 // the gateway's ladder supplies the fallbacks.
 // When the gateway reroutes, SmartChatResponse.Model reports the model that
 // served the call (see servedModel) and RequestedModel keeps the primary.
+//
+// GPT-6.3 Astra promotion (2026-12-12): openai/gpt-6.3-astra, OpenAI's newest
+// flagship ($8 in / $40 out per 1M, 1M context, listed 2026-12-11), is the
+// premium/MEDIUM model, replacing openai/gpt-5.5 ($5/$30). gpt-5.5 stays
+// listed for direct calls. Its chat/completions surface accepts only
+// reasoning_effort low/medium/high/xhigh; see chatReasoningEffort.
+//
+// Retired-id sweep, 2026-12-12. Four routed ids had left /v1/models and were
+// answered by a gateway redirect (MODEL_REDIRECTS), so SmartChatResponse.Model
+// named a model that never served the call. Each slot now names what serves it:
+//   - google/gemini-3.5-flash (retired 2026-11-24) -> google/gemini-3.6-flash
+//     at premium/SIMPLE and auto/MEDIUM, router-core's primary for both.
+//   - google/gemini-2.5-flash (retired 2026-12-01) -> google/gemini-3.5-flash-lite
+//     at auto/SIMPLE, router-core's auto SIMPLE primary.
+//   - google/gemini-2.5-pro (retired 2026-12-01) -> google/gemini-3.8-flash at
+//     eco/COMPLEX, the gateway's redirect target.
+//   - openai/o3 (retired by OpenAI 2026-12-11) -> anthropic/claude-sonnet-5 at
+//     premium/REASONING. The gateway redirects o3 to openai/gpt-5.4-mini, but
+//     the catalog does not mark that model as reasoning, and router-core keeps
+//     it as the last premium REASONING fallback. Sonnet 5 ($2/$10, adaptive
+//     thinking, 1M context) is router-core's premium REASONING primary.
+//
+// premium/COMPLEX moves from anthropic/claude-opus-4.8 ($5/$25) to
+// anthropic/claude-opus-5.5 ($4/$20, 1M context), the current Opus flagship
+// and router-core's premium COMPLEX primary.
 var routingTable = map[RoutingProfile]map[RoutingTier]string{
 	RoutingFree: {
 		TierSimple: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", TierMedium: "nvidia/nemotron-3.5-lightning",
@@ -157,16 +185,45 @@ var routingTable = map[RoutingProfile]map[RoutingTier]string{
 	},
 	RoutingEco: {
 		TierSimple: "google/gemini-2.5-flash-lite", TierMedium: "deepseek/deepseek-chat",
-		TierComplex: "google/gemini-2.5-pro", TierReasoning: "deepseek/deepseek-reasoner",
+		TierComplex: "google/gemini-3.8-flash", TierReasoning: "deepseek/deepseek-reasoner",
 	},
 	RoutingAuto: {
-		TierSimple: "google/gemini-2.5-flash", TierMedium: "google/gemini-3.5-flash",
+		TierSimple: "google/gemini-3.5-flash-lite", TierMedium: "google/gemini-3.6-flash",
 		TierComplex: "google/gemini-3.1-pro", TierReasoning: "deepseek/deepseek-reasoner",
 	},
 	RoutingPremium: {
-		TierSimple: "google/gemini-3.5-flash", TierMedium: "openai/gpt-5.5",
-		TierComplex: "anthropic/claude-opus-4.8", TierReasoning: "openai/o3",
+		TierSimple: "google/gemini-3.6-flash", TierMedium: "openai/gpt-6.3-astra",
+		TierComplex: "anthropic/claude-opus-5.5", TierReasoning: "anthropic/claude-sonnet-5",
 	},
+}
+
+// lowToXHighEffortModels are routed models whose chat/completions surface
+// accepts only reasoning_effort low, medium, high and xhigh: "none", "minimal"
+// and "max" are answered with a 400. Measured by the gateway on
+// openai/gpt-6.3-astra 2026-12-11 (blockrun#1274, rejectsNoneReasoningEffort
+// and rejectsMaxReasoningEffortOnChat in openai-passthrough.ts).
+var lowToXHighEffortModels = map[string]bool{
+	"openai/gpt-6.3-astra": true,
+}
+
+// chatReasoningEffort maps a SmartChat caller's reasoning effort onto what the
+// routed model accepts. The caller sets one effort for the whole profile
+// without knowing which model the router will pick, so a value the routed
+// model rejects is moved to the nearest accepted one instead of being sent
+// into a 400: none and minimal become low, max becomes xhigh. This is the
+// gateway's own coercion (coerceReasoningEffort), applied before the request
+// leaves the SDK. Every other value, and every other model, passes through.
+func chatReasoningEffort(model string, effort ReasoningEffort) ReasoningEffort {
+	if !lowToXHighEffortModels[model] {
+		return effort
+	}
+	switch effort {
+	case ReasoningNone, ReasoningMinimal:
+		return ReasoningLow
+	case ReasoningMax:
+		return ReasoningXHigh
+	}
+	return effort
 }
 
 // Precompiled regex patterns for the scoring dimensions.
@@ -314,7 +371,7 @@ func (c *LLMClient) SmartChat(ctx context.Context, prompt string, opts *SmartCha
 		chatOpts = &ChatCompletionOptions{
 			MaxTokens:       opts.MaxTokens,
 			Temperature:     opts.Temperature,
-			ReasoningEffort: opts.ReasoningEffort,
+			ReasoningEffort: chatReasoningEffort(decision.Model, opts.ReasoningEffort),
 		}
 	}
 

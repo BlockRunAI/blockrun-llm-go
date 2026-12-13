@@ -20,6 +20,10 @@ var retiredRoutingIDs = []string{
 	"moonshot/kimi-k2.5",           // hidden
 	"moonshot/kimi-k2.6",           // hidden
 	"moonshot/kimi-k2.7",           // hidden
+	"google/gemini-3.5-flash",      // retired 2026-11-24, redirects to gemini-3.6-flash
+	"google/gemini-2.5-flash",      // retired 2026-12-01, redirects to gemini-3.5-flash-lite
+	"google/gemini-2.5-pro",        // retired 2026-12-01, redirects to gemini-3.8-flash
+	"openai/o3",                    // retired 2026-12-11, redirects to gpt-5.4-mini
 }
 
 func TestRoutingTableAvoidsRetiredIDs(t *testing.T) {

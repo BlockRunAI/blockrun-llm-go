@@ -149,6 +149,108 @@ func TestRoutingDecisionFields(t *testing.T) {
 	}
 }
 
+// premiumMediumPrompt carries no scoring signal, so it scores 0.0: MEDIUM.
+const premiumMediumPrompt = "Write a binary search in Go"
+
+// Premium MEDIUM is GPT-6.3 Astra (2026-12-12), replacing gpt-5.5.
+func TestPremiumMediumRoutesToGPT63Astra(t *testing.T) {
+	const want = "openai/gpt-6.3-astra"
+	if got := routingTable[RoutingPremium][TierMedium]; got != want {
+		t.Fatalf("routingTable[premium][MEDIUM] = %q, want %q", got, want)
+	}
+	decision, err := routePrompt(premiumMediumPrompt, RoutingPremium)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decision.Tier != string(TierMedium) {
+		t.Fatalf("%q routed to tier %s, want MEDIUM", premiumMediumPrompt, decision.Tier)
+	}
+	if decision.Model != want {
+		t.Errorf("premium MEDIUM routed to %q, want %q", decision.Model, want)
+	}
+}
+
+func TestChatReasoningEffort(t *testing.T) {
+	tests := []struct {
+		model string
+		in    ReasoningEffort
+		want  ReasoningEffort
+	}{
+		{"openai/gpt-6.3-astra", "", ""},
+		{"openai/gpt-6.3-astra", ReasoningNone, ReasoningLow},
+		{"openai/gpt-6.3-astra", ReasoningMinimal, ReasoningLow},
+		{"openai/gpt-6.3-astra", ReasoningLow, ReasoningLow},
+		{"openai/gpt-6.3-astra", ReasoningMedium, ReasoningMedium},
+		{"openai/gpt-6.3-astra", ReasoningHigh, ReasoningHigh},
+		{"openai/gpt-6.3-astra", ReasoningXHigh, ReasoningXHigh},
+		{"openai/gpt-6.3-astra", ReasoningMax, ReasoningXHigh},
+		// Other routed models keep the caller's value.
+		{"anthropic/claude-opus-4.8", ReasoningMax, ReasoningMax},
+		{"anthropic/claude-opus-4.8", ReasoningNone, ReasoningNone},
+		{"deepseek/deepseek-reasoner", ReasoningMinimal, ReasoningMinimal},
+	}
+	for _, tt := range tests {
+		if got := chatReasoningEffort(tt.model, tt.in); got != tt.want {
+			t.Errorf("chatReasoningEffort(%s, %q) = %q, want %q", tt.model, tt.in, got, tt.want)
+		}
+	}
+}
+
+// SmartChat on premium MEDIUM sends gpt-6.3-astra, and never a
+// reasoning_effort that model's chat surface answers with a 400.
+func TestSmartChatPremiumMediumRequest(t *testing.T) {
+	var got map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = nil
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer server.Close()
+	client, err := NewLLMClient(routerTestKey, WithAPIURL(server.URL))
+	if err != nil {
+		t.Fatalf("NewLLMClient: %v", err)
+	}
+
+	tests := []struct {
+		effort ReasoningEffort
+		want   string // "" means reasoning_effort is absent
+	}{
+		{"", ""},
+		{ReasoningNone, "low"},
+		{ReasoningMinimal, "low"},
+		{ReasoningLow, "low"},
+		{ReasoningMedium, "medium"},
+		{ReasoningHigh, "high"},
+		{ReasoningXHigh, "xhigh"},
+		{ReasoningMax, "xhigh"},
+	}
+	for _, tt := range tests {
+		resp, err := client.SmartChat(context.Background(), premiumMediumPrompt, &SmartChatOptions{
+			RoutingProfile:  RoutingPremium,
+			ReasoningEffort: tt.effort,
+		})
+		if err != nil {
+			t.Fatalf("effort %q: SmartChat: %v", tt.effort, err)
+		}
+		if resp.Routing.Tier != string(TierMedium) || resp.RequestedModel != "openai/gpt-6.3-astra" {
+			t.Fatalf("effort %q: routed to %s/%s, want MEDIUM/openai/gpt-6.3-astra", tt.effort, resp.Routing.Tier, resp.RequestedModel)
+		}
+		if got["model"] != "openai/gpt-6.3-astra" {
+			t.Errorf("effort %q: sent model %v, want openai/gpt-6.3-astra", tt.effort, got["model"])
+		}
+		sent, present := got["reasoning_effort"]
+		switch {
+		case tt.want == "" && present:
+			t.Errorf("effort unset: sent reasoning_effort %v, want none sent", sent)
+		case tt.want != "" && sent != tt.want:
+			t.Errorf("effort %q: sent reasoning_effort %v, want %q", tt.effort, sent, tt.want)
+		}
+	}
+}
+
 // --- SmartChat integration test with mock server ---
 
 func TestSmartChatWithMockServer(t *testing.T) {

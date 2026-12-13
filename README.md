@@ -544,19 +544,38 @@ resp, err := client.SmartChat(ctx, "Prove P != NP", &blockrun.SmartChatOptions{
 | Profile | Simple | Medium | Complex | Reasoning |
 |---------|--------|--------|---------|-----------|
 | **free** | nvidia/nemotron-3-nano-omni-30b-a3b-reasoning | nvidia/nemotron-3.5-lightning | nvidia/nemotron-3.5-lightning | nvidia/nemotron-3.5-lightning |
-| **eco** | google/gemini-2.5-flash-lite | deepseek/deepseek-chat | google/gemini-2.5-pro | deepseek/deepseek-reasoner |
-| **auto** | google/gemini-2.5-flash | google/gemini-3.5-flash | google/gemini-3.1-pro | deepseek/deepseek-reasoner |
-| **premium** | google/gemini-3.5-flash | openai/gpt-5.5 | anthropic/claude-opus-4.8 | openai/o3 |
+| **eco** | google/gemini-2.5-flash-lite | deepseek/deepseek-chat | google/gemini-3.8-flash | deepseek/deepseek-reasoner |
+| **auto** | google/gemini-3.5-flash-lite | google/gemini-3.6-flash | google/gemini-3.1-pro | deepseek/deepseek-reasoner |
+| **premium** | google/gemini-3.6-flash | openai/gpt-6.3-astra | anthropic/claude-opus-5.5 | anthropic/claude-sonnet-5 |
 
 > DeepSeek: `deepseek/deepseek-chat` and `deepseek/deepseek-reasoner` (used by
 > **eco** Medium / Reasoning and **auto** Reasoning above) are compatibility ids
 > for DeepSeek V4.1 Flash. They serve the same model as the canonical
 > `deepseek/deepseek-v4.1-flash`, which is non-thinking, and `deepseek-reasoner`
-> enables thinking. All three cost $0.14 in / $0.28 out per 1M tokens with a 1M
+> enables thinking. All three cost $0.093 in / $0.186 out per 1M tokens (promotional, since 2026-12-07) with a 1M
 > context. SmartChat keeps the compatibility ids, matching router-core's
 > chains; there is no canonical thinking-mode id for `deepseek-reasoner`. The
 > flagship `deepseek/deepseek-v4-pro` ($1.32/$3.96) is available through
 > direct chat calls.
+>
+> Premium Medium, 2026-12-12: `openai/gpt-6.3-astra` (GPT-6.3 Astra, $8 in /
+> $40 out per 1M, 1M context) replaced `openai/gpt-5.5` ($5/$30), so a premium
+> Medium call costs 1.6x as much on input and 1.33x on output. `openai/gpt-5.5`
+> is still available through direct chat calls. GPT-6.3 Astra accepts
+> `ReasoningEffort` low, medium, high and xhigh on chat; when SmartChat routes
+> to it, `ReasoningNone` and `ReasoningMinimal` are sent as `low` and
+> `ReasoningMax` as `xhigh`.
+>
+> Retired ids, 2026-12-12: four routed ids had left the catalog and were
+> served by a gateway redirect. Each slot now names the model that serves it:
+> `google/gemini-3.6-flash` (was `gemini-3.5-flash`, **premium** Simple and
+> **auto** Medium), `google/gemini-3.5-flash-lite` (was `gemini-2.5-flash`,
+> **auto** Simple) and `google/gemini-3.8-flash` (was `gemini-2.5-pro`, **eco**
+> Complex). **premium** Reasoning was `openai/o3`, which the gateway redirects
+> to `openai/gpt-5.4-mini`, a model not marked for reasoning; it routes to
+> `anthropic/claude-sonnet-5` ($2/$10), router-core's premium Reasoning
+> primary. **premium** Complex moved from `anthropic/claude-opus-4.8` ($5/$25)
+> to `anthropic/claude-opus-5.5` ($4/$20), the current Opus flagship.
 >
 > Free routing, 2026-10-20: the free tiers follow the Python SDK's free table
 > (nano-omni for Simple, nemotron-3.5-lightning for the rest). When a primary's
