@@ -552,7 +552,7 @@ resp, err := client.SmartChat(ctx, "Prove P != NP", &blockrun.SmartChatOptions{
 > **eco** Medium / Reasoning and **auto** Reasoning above) are compatibility ids
 > for DeepSeek V4.1 Flash. They serve the same model as the canonical
 > `deepseek/deepseek-v4.1-flash`, which is non-thinking, and `deepseek-reasoner`
-> enables thinking. All three cost $0.14 in / $0.28 out per 1M tokens with a 1M
+> enables thinking. All three cost $0.093 in / $0.186 out per 1M tokens (promotional, since 2026-12-07) with a 1M
 > context. SmartChat keeps the compatibility ids, matching router-core's
 > chains; there is no canonical thinking-mode id for `deepseek-reasoner`. The
 > flagship `deepseek/deepseek-v4-pro` ($1.32/$3.96) is available through

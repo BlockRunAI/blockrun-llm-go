@@ -91,7 +91,7 @@ type SmartChatOptions struct {
 // deepseek/deepseek-reasoner are compatibility ids for DeepSeek V4.1 Flash.
 // deepseek-chat is the same model as the canonical deepseek/deepseek-v4.1-flash
 // (non-thinking), and deepseek-reasoner is that model with thinking on. Both
-// cost $0.14/$0.28 with a 1M context. The table keeps the compatibility ids,
+// cost $0.093/$0.186 (promotional, since 2026-12-07) with a 1M context. The table keeps the compatibility ids,
 // matching router-core's chains; the reasoner has no canonical thinking-mode
 // id. deepseek/deepseek-v4-pro ($1.32/$3.96) is the flagship.
 //
