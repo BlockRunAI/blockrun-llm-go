@@ -4,14 +4,40 @@ All notable changes to blockrun-llm-go will be documented in this file.
 
 ## 0.27.0
 
-### Changed: premium Medium routes to GPT-6.3 Astra
+### Changed: SmartChat routing table refreshed
 
-`SmartChat` with `RoutingPremium` now sends Medium-tier prompts to
-`openai/gpt-6.3-astra`, OpenAI's newest flagship (listed 2026-12-11; $8 in /
-$40 out per 1M tokens, 1M context). It replaces `openai/gpt-5.5` ($5/$30), so
-premium Medium calls cost more: 1.6x on input, 1.33x on output. Simple, Complex
-and Reasoning, and the free, eco and auto profiles, are unchanged.
-`openai/gpt-5.5` is still available through direct chat calls.
+Every slot that changed, before → after:
+
+| Slot | Before | After |
+|------|--------|-------|
+| premium / SIMPLE | `google/gemini-3.5-flash` (retired) | `google/gemini-3.6-flash` ($0.75/$3.75) |
+| premium / MEDIUM | `openai/gpt-5.5` ($5/$30) | `openai/gpt-6.3-astra` ($8/$40) |
+| premium / COMPLEX | `anthropic/claude-opus-4.8` ($5/$25) | `anthropic/claude-opus-5.5` ($4/$20) |
+| premium / REASONING | `openai/o3` (retired) | `anthropic/claude-sonnet-5` ($2/$10) |
+| auto / SIMPLE | `google/gemini-2.5-flash` (retired) | `google/gemini-3.5-flash-lite` ($0.30/$2.50) |
+| auto / MEDIUM | `google/gemini-3.5-flash` (retired) | `google/gemini-3.6-flash` ($0.75/$3.75) |
+| eco / COMPLEX | `google/gemini-2.5-pro` (retired) | `google/gemini-3.8-flash` ($0.75/$3.75 promo through 2026-12-31) |
+
+Prices are per 1M tokens, input/output. The free profile, and every slot not
+listed above, is unchanged.
+
+- **Premium Medium is GPT-6.3 Astra**, OpenAI's newest flagship (listed
+  2026-12-11, 1M context). Premium Medium calls cost more than on
+  `openai/gpt-5.5`: 1.6x on input, 1.33x on output. `openai/gpt-5.5` is still
+  available through direct chat calls.
+- **Premium Complex is Claude Opus 5.5**, the current Opus flagship (1M
+  context), and cheaper than Opus 4.8. Opus 4.8 is still available directly.
+- **Retired ids are gone from the table.** Four routed ids had left
+  `/v1/models` and were answered by a gateway redirect, so
+  `SmartChatResponse.RequestedModel` named a model that never served the call.
+  The Gemini slots now name the gateway's redirect target, and the gateway
+  already billed those calls at that model's price. Premium Reasoning was
+  `openai/o3`, which the gateway redirects to `openai/gpt-5.4-mini`. The
+  catalog does not mark `gpt-5.4-mini` as a reasoning model, so the slot takes
+  router-core's premium Reasoning primary, `anthropic/claude-sonnet-5`,
+  instead. A test now fails if any of the four retired ids comes back.
+
+### Changed: reasoning effort on GPT-6.3 Astra
 
 GPT-6.3 Astra's chat surface accepts `reasoning_effort` low, medium, high and
 xhigh only, and answers none, minimal and max with a 400. When SmartChat

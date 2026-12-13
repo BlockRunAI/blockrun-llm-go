@@ -159,6 +159,25 @@ type SmartChatOptions struct {
 // premium/MEDIUM model, replacing openai/gpt-5.5 ($5/$30). gpt-5.5 stays
 // listed for direct calls. Its chat/completions surface accepts only
 // reasoning_effort low/medium/high/xhigh; see chatReasoningEffort.
+//
+// Retired-id sweep, 2026-12-12. Four routed ids had left /v1/models and were
+// answered by a gateway redirect (MODEL_REDIRECTS), so SmartChatResponse.Model
+// named a model that never served the call. Each slot now names what serves it:
+//   - google/gemini-3.5-flash (retired 2026-11-24) -> google/gemini-3.6-flash
+//     at premium/SIMPLE and auto/MEDIUM, router-core's primary for both.
+//   - google/gemini-2.5-flash (retired 2026-12-01) -> google/gemini-3.5-flash-lite
+//     at auto/SIMPLE, router-core's auto SIMPLE primary.
+//   - google/gemini-2.5-pro (retired 2026-12-01) -> google/gemini-3.8-flash at
+//     eco/COMPLEX, the gateway's redirect target.
+//   - openai/o3 (retired by OpenAI 2026-12-11) -> anthropic/claude-sonnet-5 at
+//     premium/REASONING. The gateway redirects o3 to openai/gpt-5.4-mini, but
+//     the catalog does not mark that model as reasoning, and router-core keeps
+//     it as the last premium REASONING fallback. Sonnet 5 ($2/$10, adaptive
+//     thinking, 1M context) is router-core's premium REASONING primary.
+//
+// premium/COMPLEX moves from anthropic/claude-opus-4.8 ($5/$25) to
+// anthropic/claude-opus-5.5 ($4/$20, 1M context), the current Opus flagship
+// and router-core's premium COMPLEX primary.
 var routingTable = map[RoutingProfile]map[RoutingTier]string{
 	RoutingFree: {
 		TierSimple: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", TierMedium: "nvidia/nemotron-3.5-lightning",
@@ -166,15 +185,15 @@ var routingTable = map[RoutingProfile]map[RoutingTier]string{
 	},
 	RoutingEco: {
 		TierSimple: "google/gemini-2.5-flash-lite", TierMedium: "deepseek/deepseek-chat",
-		TierComplex: "google/gemini-2.5-pro", TierReasoning: "deepseek/deepseek-reasoner",
+		TierComplex: "google/gemini-3.8-flash", TierReasoning: "deepseek/deepseek-reasoner",
 	},
 	RoutingAuto: {
-		TierSimple: "google/gemini-2.5-flash", TierMedium: "google/gemini-3.5-flash",
+		TierSimple: "google/gemini-3.5-flash-lite", TierMedium: "google/gemini-3.6-flash",
 		TierComplex: "google/gemini-3.1-pro", TierReasoning: "deepseek/deepseek-reasoner",
 	},
 	RoutingPremium: {
-		TierSimple: "google/gemini-3.5-flash", TierMedium: "openai/gpt-6.3-astra",
-		TierComplex: "anthropic/claude-opus-4.8", TierReasoning: "openai/o3",
+		TierSimple: "google/gemini-3.6-flash", TierMedium: "openai/gpt-6.3-astra",
+		TierComplex: "anthropic/claude-opus-5.5", TierReasoning: "anthropic/claude-sonnet-5",
 	},
 }
 
