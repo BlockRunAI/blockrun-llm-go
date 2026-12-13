@@ -546,7 +546,7 @@ resp, err := client.SmartChat(ctx, "Prove P != NP", &blockrun.SmartChatOptions{
 | **free** | nvidia/nemotron-3-nano-omni-30b-a3b-reasoning | nvidia/nemotron-3.5-lightning | nvidia/nemotron-3.5-lightning | nvidia/nemotron-3.5-lightning |
 | **eco** | google/gemini-2.5-flash-lite | deepseek/deepseek-chat | google/gemini-2.5-pro | deepseek/deepseek-reasoner |
 | **auto** | google/gemini-2.5-flash | google/gemini-3.5-flash | google/gemini-3.1-pro | deepseek/deepseek-reasoner |
-| **premium** | google/gemini-3.5-flash | openai/gpt-5.5 | anthropic/claude-opus-4.8 | openai/o3 |
+| **premium** | google/gemini-3.5-flash | openai/gpt-6.3-astra | anthropic/claude-opus-4.8 | openai/o3 |
 
 > DeepSeek: `deepseek/deepseek-chat` and `deepseek/deepseek-reasoner` (used by
 > **eco** Medium / Reasoning and **auto** Reasoning above) are compatibility ids
@@ -557,6 +557,14 @@ resp, err := client.SmartChat(ctx, "Prove P != NP", &blockrun.SmartChatOptions{
 > chains; there is no canonical thinking-mode id for `deepseek-reasoner`. The
 > flagship `deepseek/deepseek-v4-pro` ($1.32/$3.96) is available through
 > direct chat calls.
+>
+> Premium Medium, 2026-12-12: `openai/gpt-6.3-astra` (GPT-6.3 Astra, $8 in /
+> $40 out per 1M, 1M context) replaced `openai/gpt-5.5` ($5/$30), so a premium
+> Medium call costs 1.6x as much on input and 1.33x on output. `openai/gpt-5.5`
+> is still available through direct chat calls. GPT-6.3 Astra accepts
+> `ReasoningEffort` low, medium, high and xhigh on chat; when SmartChat routes
+> to it, `ReasoningNone` and `ReasoningMinimal` are sent as `low` and
+> `ReasoningMax` as `xhigh`.
 >
 > Free routing, 2026-10-20: the free tiers follow the Python SDK's free table
 > (nano-omni for Simple, nemotron-3.5-lightning for the rest). When a primary's

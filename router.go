@@ -73,6 +73,9 @@ type SmartChatOptions struct {
 	Temperature    float64
 	RoutingProfile RoutingProfile
 	// ReasoningEffort is sent as reasoning_effort; see ChatCompletionOptions.
+	// When the routed model rejects the value, the nearest accepted one is
+	// sent instead (premium/MEDIUM, openai/gpt-6.3-astra: none and minimal
+	// become low, max becomes xhigh).
 	ReasoningEffort ReasoningEffort
 }
 
@@ -150,6 +153,12 @@ type SmartChatOptions struct {
 // the gateway's ladder supplies the fallbacks.
 // When the gateway reroutes, SmartChatResponse.Model reports the model that
 // served the call (see servedModel) and RequestedModel keeps the primary.
+//
+// GPT-6.3 Astra promotion (2026-12-12): openai/gpt-6.3-astra, OpenAI's newest
+// flagship ($8 in / $40 out per 1M, 1M context, listed 2026-12-11), is the
+// premium/MEDIUM model, replacing openai/gpt-5.5 ($5/$30). gpt-5.5 stays
+// listed for direct calls. Its chat/completions surface accepts only
+// reasoning_effort low/medium/high/xhigh; see chatReasoningEffort.
 var routingTable = map[RoutingProfile]map[RoutingTier]string{
 	RoutingFree: {
 		TierSimple: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", TierMedium: "nvidia/nemotron-3.5-lightning",
@@ -164,9 +173,38 @@ var routingTable = map[RoutingProfile]map[RoutingTier]string{
 		TierComplex: "google/gemini-3.1-pro", TierReasoning: "deepseek/deepseek-reasoner",
 	},
 	RoutingPremium: {
-		TierSimple: "google/gemini-3.5-flash", TierMedium: "openai/gpt-5.5",
+		TierSimple: "google/gemini-3.5-flash", TierMedium: "openai/gpt-6.3-astra",
 		TierComplex: "anthropic/claude-opus-4.8", TierReasoning: "openai/o3",
 	},
+}
+
+// lowToXHighEffortModels are routed models whose chat/completions surface
+// accepts only reasoning_effort low, medium, high and xhigh: "none", "minimal"
+// and "max" are answered with a 400. Measured by the gateway on
+// openai/gpt-6.3-astra 2026-12-11 (blockrun#1274, rejectsNoneReasoningEffort
+// and rejectsMaxReasoningEffortOnChat in openai-passthrough.ts).
+var lowToXHighEffortModels = map[string]bool{
+	"openai/gpt-6.3-astra": true,
+}
+
+// chatReasoningEffort maps a SmartChat caller's reasoning effort onto what the
+// routed model accepts. The caller sets one effort for the whole profile
+// without knowing which model the router will pick, so a value the routed
+// model rejects is moved to the nearest accepted one instead of being sent
+// into a 400: none and minimal become low, max becomes xhigh. This is the
+// gateway's own coercion (coerceReasoningEffort), applied before the request
+// leaves the SDK. Every other value, and every other model, passes through.
+func chatReasoningEffort(model string, effort ReasoningEffort) ReasoningEffort {
+	if !lowToXHighEffortModels[model] {
+		return effort
+	}
+	switch effort {
+	case ReasoningNone, ReasoningMinimal:
+		return ReasoningLow
+	case ReasoningMax:
+		return ReasoningXHigh
+	}
+	return effort
 }
 
 // Precompiled regex patterns for the scoring dimensions.
@@ -314,7 +352,7 @@ func (c *LLMClient) SmartChat(ctx context.Context, prompt string, opts *SmartCha
 		chatOpts = &ChatCompletionOptions{
 			MaxTokens:       opts.MaxTokens,
 			Temperature:     opts.Temperature,
-			ReasoningEffort: opts.ReasoningEffort,
+			ReasoningEffort: chatReasoningEffort(decision.Model, opts.ReasoningEffort),
 		}
 	}
 

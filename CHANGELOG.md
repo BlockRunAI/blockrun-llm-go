@@ -2,6 +2,25 @@
 
 All notable changes to blockrun-llm-go will be documented in this file.
 
+## 0.27.0
+
+### Changed: premium Medium routes to GPT-6.3 Astra
+
+`SmartChat` with `RoutingPremium` now sends Medium-tier prompts to
+`openai/gpt-6.3-astra`, OpenAI's newest flagship (listed 2026-12-11; $8 in /
+$40 out per 1M tokens, 1M context). It replaces `openai/gpt-5.5` ($5/$30), so
+premium Medium calls cost more: 1.6x on input, 1.33x on output. Simple, Complex
+and Reasoning, and the free, eco and auto profiles, are unchanged.
+`openai/gpt-5.5` is still available through direct chat calls.
+
+GPT-6.3 Astra's chat surface accepts `reasoning_effort` low, medium, high and
+xhigh only, and answers none, minimal and max with a 400. When SmartChat
+routes to it, `SmartChatOptions.ReasoningEffort` `none` and `minimal` are sent
+as `low`, and `max` as `xhigh`, the same coercion the gateway applies. Unset
+still sends nothing. `ChatCompletion` and other direct calls are unchanged.
+
+README routing table updated.
+
 ## 0.26.0
 
 ### Fixed: streaming tool calls and gateway failure frames
