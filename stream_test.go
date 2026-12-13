@@ -465,6 +465,51 @@ func TestChatCompletionStreamGatewayErrorFrame(t *testing.T) {
 	})
 }
 
+// Upstream providers relayed through the gateway do not all send code as a
+// string: a numeric code (or a non-string message) must still end the stream,
+// not fall through as assistant content.
+func TestChatCompletionStreamErrorObjectNonStringFields(t *testing.T) {
+	cases := []struct {
+		name, frame, wantCode, wantMessage string
+	}{
+		{
+			name:        "numeric code",
+			frame:       `data: {"id":"e","object":"chat.completion.chunk","model":"gpt-4o","error":{"message":"Rate limited upstream.","type":"rate_limit_error","code":429},"choices":[]}`,
+			wantCode:    "429",
+			wantMessage: "Rate limited upstream.",
+		},
+		{
+			name:        "null code",
+			frame:       `data: {"id":"e","object":"chat.completion.chunk","model":"gpt-4o","error":{"message":"Upstream failed.","type":"server_error","code":null},"choices":[]}`,
+			wantCode:    "",
+			wantMessage: "Upstream failed.",
+		},
+		{
+			name:        "non-string message",
+			frame:       `data: {"id":"e","object":"chat.completion.chunk","model":"gpt-4o","error":{"message":{"detail":"x"},"code":"upstream_error"},"choices":[{"index":0,"delta":{"content":"[Error: upstream broke]"}}]}`,
+			wantCode:    "upstream_error",
+			wantMessage: "upstream broke",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := openTestStream(t, tc.frame+"\n\ndata: [DONE]\n")
+			defer stream.Close()
+			chunk, err := stream.Next()
+			if chunk != nil {
+				t.Fatalf("failure frame returned as content: %+v", chunk)
+			}
+			failure, ok := err.(*StreamError)
+			if !ok {
+				t.Fatalf("got %T (%v), want *StreamError", err, err)
+			}
+			if failure.Code != tc.wantCode || failure.Message != tc.wantMessage {
+				t.Fatalf("unexpected stream error: %+v", failure)
+			}
+		})
+	}
+}
+
 func TestChatCompletionStreamModelMayWriteErrorText(t *testing.T) {
 	body := "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"[Error: not a gateway failure]\"}}]}\n\ndata: [DONE]\n"
 	stream := openTestStream(t, body)

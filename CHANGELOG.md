@@ -2,7 +2,7 @@
 
 All notable changes to blockrun-llm-go will be documented in this file.
 
-## Unreleased
+## 0.26.0
 
 ### Fixed: streaming tool calls and gateway failure frames
 
@@ -14,7 +14,12 @@ assembled.
 A gateway failure after HTTP 200 (an OpenAI `error` object, `model: "error"`,
 or both) was returned as assistant text, including `settlement_failed`.
 `Stream.Next` now returns `*StreamError` and stops the stream. Text that
-merely contains `[Error:` from a real model is left unchanged.
+merely contains `[Error:` from a real model is left unchanged. An error object
+whose `code` is a number (`"code": 429`) or whose fields are not strings is
+still a failure; `StreamError.Code` carries the number as text.
+
+New exported API: `ChunkDelta.ToolCalls`, `ChunkToolCall` and `StreamError`.
+Thanks to @Tyagiquamar (#62).
 
 ## 0.25.2
 

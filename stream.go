@@ -156,22 +156,50 @@ func decodeStreamError(rawErr json.RawMessage, chunk *ChatCompletionChunk) (mess
 	if trimmed[0] != '{' {
 		return "", "", "", false
 	}
+	// The fields are read raw: providers relayed through the gateway do not
+	// all send strings (a numeric code is common), and a field that fails to
+	// decode must not turn a failure frame back into assistant content.
 	var body struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-		Code    string `json:"code"`
+		Message json.RawMessage `json:"message"`
+		Type    json.RawMessage `json:"type"`
+		Code    json.RawMessage `json:"code"`
 	}
 	if err := json.Unmarshal(trimmed, &body); err != nil {
 		return "", "", "", false
 	}
-	msg := strings.TrimSpace(body.Message)
+	msg := strings.TrimSpace(jsonScalarText(body.Message))
 	if msg == "" {
 		msg = failureFrameText(chunk)
 	}
 	if msg == "" {
 		msg = "The stream failed"
 	}
-	return msg, body.Code, body.Type, true
+	return msg, jsonScalarText(body.Code), jsonScalarText(body.Type), true
+}
+
+// jsonScalarText renders a JSON string or number as text. null, objects,
+// arrays and booleans give "".
+func jsonScalarText(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ""
+	}
+	switch {
+	case trimmed[0] == '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return ""
+		}
+		return s
+	case trimmed[0] == '-' || (trimmed[0] >= '0' && trimmed[0] <= '9'):
+		var n json.Number
+		if err := json.Unmarshal(trimmed, &n); err != nil {
+			return ""
+		}
+		return n.String()
+	default:
+		return ""
+	}
 }
 
 func failureFrameText(chunk *ChatCompletionChunk) string {
